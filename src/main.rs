@@ -93,10 +93,10 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
 
     // An open tool call takes the arrows and `esc` for itself; anything else
     // would move two cursors with one key.
-    if app.focus == Focus::Tool {
+    if app.focus == Focus::Trace {
         match code {
-            KeyCode::Char('y') => app.copy_tool(),
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.close_tool(),
+            KeyCode::Char('y') => app.copy_trace(),
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.close_trace(),
             _ => {}
         }
         return;

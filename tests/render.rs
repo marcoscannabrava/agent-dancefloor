@@ -10,7 +10,7 @@ use std::time::Duration;
 use dancefloor::app::{App, Focus, Tab};
 use dancefloor::model::{
     Activity, ClientKind, ContextUsage, Detail, Driver, Limits, ProcStat, PullRequest, Session,
-    Status, Subagent, TailTotals, ToolCall, Turn, Worktree,
+    Status, Subagent, TailTotals, Trace, TraceKind, Turn, Worktree,
 };
 use dancefloor::ui;
 use ratatui::backend::TestBackend;
@@ -82,17 +82,17 @@ fn populated_session() -> Session {
                     duration_ms: 418_374,
                     messages: 135,
                 }),
-                tools: vec![
-                    ToolCall {
-                        name: "Edit".into(),
-                        summary: String::new(),
-                        detail: "/Users/someone/code/dancefloor/src/ui/activity.rs".into(),
-                    },
-                    ToolCall {
-                        name: "Bash".into(),
-                        summary: "Run the test suite".into(),
-                        detail: "cargo test --quiet 2>&1 | tail -20".into(),
-                    },
+                trace: vec![
+                    Trace::tool(
+                        "Edit",
+                        String::new(),
+                        "/Users/someone/code/dancefloor/src/ui/activity.rs",
+                    ),
+                    Trace::tool(
+                        "Bash",
+                        "Run the test suite",
+                        "cargo test --quiet 2>&1 | tail -20",
+                    ),
                 ],
                 files: vec![PathBuf::from(
                     "/Users/someone/code/dancefloor/src/ui/activity.rs",
@@ -153,7 +153,7 @@ fn renders_every_pane_at_every_size() {
             app.tab = tab;
             // Focus decides what the pane draws, so each state is its own size
             // sweep. The open tool call is a popup sized off the terminal.
-            for focus in [Focus::Sessions, Focus::Pane, Focus::Tool] {
+            for focus in [Focus::Sessions, Focus::Pane, Focus::Trace] {
                 app.focus = focus;
                 for (width, height) in SIZES {
                     render(&app, width, height);
@@ -167,11 +167,13 @@ fn renders_every_pane_at_every_size() {
 /// something to do.
 fn busy_session(calls: usize) -> Session {
     let mut session = populated_session();
-    session.detail.activity.tools = (0..calls)
-        .map(|index| ToolCall {
-            name: "Bash".into(),
-            summary: format!("step {index}"),
-            detail: format!("cargo run -- --step {index}"),
+    session.detail.activity.trace = (0..calls)
+        .map(|index| {
+            Trace::tool(
+                "Bash",
+                format!("step {index}"),
+                format!("cargo run -- --step {index}"),
+            )
         })
         .collect();
     session
@@ -199,7 +201,7 @@ fn focusing_the_pane_scrolls_the_list_under_the_cursor() {
     app.tab = Tab::Activity;
 
     let screen = render(&app, 140, 24);
-    assert!(screen.contains("tools  200"), "count missing:\n{screen}");
+    assert!(screen.contains("trace  200"), "count missing:\n{screen}");
     assert!(
         screen.contains("enter to browse"),
         "hint missing:\n{screen}"
@@ -209,8 +211,9 @@ fn focusing_the_pane_scrolls_the_list_under_the_cursor() {
         "newest call missing:\n{screen}"
     );
 
+    // Taller, because the focused pane gives rows to the preview.
     app.focus = Focus::Pane;
-    let screen = render(&app, 140, 24);
+    let screen = render(&app, 140, 32);
     assert!(screen.contains("1 of 200"), "position missing:\n{screen}");
     assert!(
         screen.contains("Next: run the tests"),
@@ -218,9 +221,9 @@ fn focusing_the_pane_scrolls_the_list_under_the_cursor() {
     );
 
     for _ in 0..80 {
-        app.select_next_tool();
+        app.select_next_trace();
     }
-    let screen = render(&app, 140, 24);
+    let screen = render(&app, 140, 32);
     // The readout is pinned, so it survives the scroll that took the recap.
     assert!(screen.contains("81 of 200"), "position missing:\n{screen}");
     assert!(
@@ -228,6 +231,37 @@ fn focusing_the_pane_scrolls_the_list_under_the_cursor() {
         "header did not scroll away:\n{screen}"
     );
     assert!(screen.contains("step 119"), "cursor row missing:\n{screen}");
+}
+
+/// Browsing the trace shows the full text, newlines kept, at the bottom.
+#[test]
+fn the_focused_trace_previews_at_the_bottom() {
+    let mut session = populated_session();
+    session.detail.activity.trace = vec![Trace::text(
+        TraceKind::Thinking,
+        "first thought\nsecond thought",
+    )];
+    let mut app = app_with(vec![session]);
+    app.tab = Tab::Activity;
+
+    let screen = render(&app, 120, 30);
+    assert!(
+        !screen.contains(" thinking ─"),
+        "preview while unfocused:\n{screen}"
+    );
+
+    app.focus = Focus::Pane;
+    let screen = render(&app, 120, 30);
+    let rows: Vec<&str> = screen.lines().collect();
+    // Header, preview borders and lines, footer: the text sits near the end.
+    let tail = rows[rows.len() - 5..].join("\n");
+    assert!(tail.contains("first thought"), "preview missing:\n{screen}");
+    assert!(tail.contains("second thought"), "newline lost:\n{screen}");
+    // The row itself is flattened to one line.
+    assert!(
+        screen.contains("first thought second thought"),
+        "row not flattened:\n{screen}"
+    );
 }
 
 /// The cursor has to be visible, not merely tracked. This reads the cell colours
@@ -250,7 +284,7 @@ fn the_cursor_row_is_drawn_as_a_selected_row() {
         "only the cursor row is selected"
     );
 
-    app.select_next_tool();
+    app.select_next_trace();
     assert_eq!(selection_bg(&app, "step 38"), Some(Color::Indexed(238)));
 }
 
@@ -283,23 +317,19 @@ fn the_cursor_stops_at_both_ends_of_the_list() {
     let mut app = app_with(vec![busy_session(3)]);
     app.focus = Focus::Pane;
 
-    app.select_previous_tool();
-    assert_eq!(app.tool_cursor, 0);
+    app.select_previous_trace();
+    assert_eq!(app.trace_cursor, 0);
     for _ in 0..10 {
-        app.select_next_tool();
+        app.select_next_trace();
     }
-    assert_eq!(app.tool_cursor, 2);
+    assert_eq!(app.trace_cursor, 2);
 }
 
 #[test]
-fn an_open_tool_call_shows_the_command_in_full() {
+fn an_open_trace_shows_the_command_in_full() {
     let mut session = populated_session();
     let long = format!("cargo test {}", "--verbose ".repeat(30));
-    session.detail.activity.tools = vec![ToolCall {
-        name: "Bash".into(),
-        summary: "Run the suite loudly".into(),
-        detail: long.clone(),
-    }];
+    session.detail.activity.trace = vec![Trace::tool("Bash", "Run the suite loudly", long.clone())];
 
     let mut app = app_with(vec![session]);
     app.tab = Tab::Activity;
@@ -309,7 +339,7 @@ fn an_open_tool_call_shows_the_command_in_full() {
     let screen = render(&app, 90, 30);
     assert!(!screen.contains(&long), "row was not cut:\n{screen}");
 
-    app.open_tool();
+    app.open_trace();
     let screen = render(&app, 90, 30);
     assert!(
         screen.contains("Run the suite loudly"),
@@ -331,9 +361,9 @@ fn focus_moves_in_and_back_out() {
 
     app.focus_pane();
     assert_eq!(app.focus, Focus::Pane);
-    app.open_tool();
-    assert_eq!(app.focus, Focus::Tool);
-    app.close_tool();
+    app.open_trace();
+    assert_eq!(app.focus, Focus::Trace);
+    app.close_trace();
     assert_eq!(app.focus, Focus::Pane);
     app.focus_sessions();
     assert_eq!(app.focus, Focus::Sessions);
@@ -341,16 +371,16 @@ fn focus_moves_in_and_back_out() {
 
 /// Moving to another session must not carry the old session's cursor across.
 #[test]
-fn changing_session_resets_the_tool_cursor() {
+fn changing_session_resets_the_trace_cursor() {
     let mut app = app_with(vec![busy_session(50), busy_session(50)]);
     app.focus = Focus::Pane;
     for _ in 0..20 {
-        app.select_next_tool();
+        app.select_next_trace();
     }
-    assert_eq!(app.tool_cursor, 20);
+    assert_eq!(app.trace_cursor, 20);
 
     app.select_next();
-    assert_eq!(app.tool_cursor, 0);
+    assert_eq!(app.trace_cursor, 0);
 }
 
 #[test]
