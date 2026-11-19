@@ -1,10 +1,10 @@
 use crate::model::{
-    ClientKind, ContextUsage, Detail, ProcessSnapshot, Session, Status, ToolCall, PROMPT_CHARS_MAX,
-    SESSIONS_MAX, TRANSCRIPT_LINES_MAX,
+    ClientKind, ContextUsage, Detail, ProcessSnapshot, Session, Status, Trace, TraceKind,
+    PROMPT_CHARS_MAX, SESSIONS_MAX, TRANSCRIPT_LINES_MAX,
 };
 use anyhow::Result;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,7 @@ pub fn discover(home: &Path, processes: &ProcessSnapshot) -> Result<Vec<Session>
     let mut out = Vec::new();
     let mut used_rollouts = HashSet::new();
     let mut used_session_ids = HashSet::new();
+    let names = thread_names(home);
     let candidates = processes
         .processes
         .iter()
@@ -79,7 +80,7 @@ pub fn discover(home: &Path, processes: &ProcessSnapshot) -> Result<Vec<Session>
         if parsed.as_ref().is_some_and(|parsed| !parsed.primary) {
             continue;
         }
-        let (id, detail, cwd, busy) = parsed
+        let (id, mut detail, cwd, busy) = parsed
             .map(|parsed| (parsed.id, parsed.detail, parsed.cwd, parsed.busy))
             .unwrap_or_else(|| {
                 (
@@ -92,6 +93,10 @@ pub fn discover(home: &Path, processes: &ProcessSnapshot) -> Result<Vec<Session>
         if !id.starts_with("pid-") && !used_session_ids.insert(id.clone()) {
             continue;
         }
+        detail.title = names
+            .get(&id)
+            .cloned()
+            .or_else(|| detail.last_prompt.as_deref().map(prompt_title));
         let status = if busy {
             Status::Busy
         } else if detail.activity.last_turn.is_some() {
@@ -119,6 +124,58 @@ pub fn discover(home: &Path, processes: &ProcessSnapshot) -> Result<Vec<Session>
     Ok(out)
 }
 
+/// Thread names from `session_index.jsonl`. Codex appends a line on each
+/// rename, so the newest line for an id wins.
+fn thread_names(home: &Path) -> HashMap<String, String> {
+    let Ok(text) = std::fs::read_to_string(home.join("session_index.jsonl")) else {
+        return HashMap::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let v = serde_json::from_str::<Value>(line).ok()?;
+            let id = v.get("id")?.as_str()?;
+            let name = v.get("thread_name")?.as_str()?.trim();
+            (!name.is_empty()).then(|| (id.to_owned(), name.to_owned()))
+        })
+        .collect()
+}
+
+/// The first line of a prompt, cut short.
+fn prompt_title(prompt: &str) -> String {
+    let line = prompt
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    if line.chars().count() <= PROMPT_TITLE_CHARS {
+        return line.to_owned();
+    }
+    line.chars()
+        .take(PROMPT_TITLE_CHARS - 1)
+        .collect::<String>()
+        + "…"
+}
+
+const PROMPT_TITLE_CHARS: usize = 60;
+
+/// The text parts of a message or tool output.
+fn text_parts(content: Option<&Value>, kinds: &[&str]) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter(|part| {
+                part.get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kinds.contains(&kind))
+            })
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
 fn explicit_rollout(home: &Path, p: &crate::model::ProcessInfo) -> Option<PathBuf> {
     p.args
         .iter()
@@ -132,6 +189,12 @@ fn explicit_rollout(home: &Path, p: &crate::model::ProcessInfo) -> Option<PathBu
             (is_rollout && path.is_file()).then(|| path.to_path_buf())
         })
         .filter(|p| p.starts_with(home.join("sessions")))
+}
+
+/// Codex sends context as user messages too.
+fn is_injected(text: &str) -> bool {
+    let text = text.trim();
+    (text.starts_with('<') && text.ends_with('>')) || text.starts_with("# AGENTS.md")
 }
 
 fn bounded_prompt(text: &str) -> String {
@@ -313,32 +376,18 @@ fn parse_rollout_record(path: &Path) -> Result<ParsedRollout> {
                             .find(|x| x.get("type").and_then(Value::as_str) == Some("input_text"))
                             .and_then(|x| x.get("text").and_then(Value::as_str))
                     })
+                    .filter(|text| !is_injected(text))
                     .map(bounded_prompt);
+                if let Some(text) = &text {
+                    detail
+                        .activity
+                        .record_trace(Trace::text(TraceKind::Prompt, text));
+                }
                 if text.is_some() {
                     detail.last_prompt = text;
                 }
             }
-            if matches!(
-                p.get("type").and_then(Value::as_str),
-                Some("function_call" | "custom_tool_call")
-            ) {
-                detail.activity.record_tool(ToolCall {
-                    name: p
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("tool")
-                        .into(),
-                    summary: String::new(),
-                    detail: p
-                        .get("arguments")
-                        .or_else(|| p.get("input"))
-                        .map(|value| match value {
-                            Value::String(text) => text.clone(),
-                            other => other.to_string(),
-                        })
-                        .unwrap_or_default(),
-                });
-            }
+            record_item_trace(p, &mut detail);
         }
         if kind == "event_msg"
             && v.pointer("/payload/type").and_then(Value::as_str) == Some("token_count")
@@ -375,6 +424,50 @@ fn parse_rollout_record(path: &Path) -> Result<ParsedRollout> {
         primary,
         busy,
     })
+}
+
+/// Replies, reasoning, tool calls, and tool output. Reasoning comes from the
+/// item summary; the `agent_reasoning` event repeats it, so it is skipped.
+fn record_item_trace(p: &Value, detail: &mut Detail) {
+    let trace = match p.get("type").and_then(Value::as_str) {
+        Some("message") if p.get("role").and_then(Value::as_str) == Some("assistant") => {
+            Trace::text(
+                TraceKind::Reply,
+                &text_parts(p.get("content"), &["output_text"]),
+            )
+        }
+        // Encrypted reasoning has no summary and gives an empty trace.
+        Some("reasoning") => Trace::text(
+            TraceKind::Thinking,
+            &text_parts(p.get("summary"), &["summary_text"]),
+        ),
+        Some("function_call" | "custom_tool_call") => Trace::tool(
+            p.get("name").and_then(Value::as_str).unwrap_or("tool"),
+            "",
+            p.get("arguments")
+                .or_else(|| p.get("input"))
+                .map(|value| match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .unwrap_or_default(),
+        ),
+        Some("function_call_output" | "custom_tool_call_output") => {
+            let output = p.get("output");
+            // A plain call's output is a string or `{"output": "..."}`.
+            let text = match output {
+                Some(Value::Object(map)) => map
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                other => text_parts(other, &["input_text", "output_text", "text"]),
+            };
+            Trace::text(TraceKind::Result, &text)
+        }
+        _ => return,
+    };
+    detail.activity.record_trace(trace);
 }
 
 pub fn parse_rollout(path: &Path) -> Result<(String, Detail, PathBuf)> {
@@ -486,6 +579,76 @@ mod tests {
         assert_eq!(
             sessions[0].detail.last_prompt.as_deref(),
             Some("fix the bug")
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn the_newest_thread_name_is_the_title() {
+        let root = test_root("title");
+        let path = root.join("sessions/2026/01/01/rollout-title.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"type":"session_meta","payload":{"id":"named","cwd":"/repo"}}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("session_index.jsonl"),
+            r#"{"id":"named","thread_name":"old name"}
+{"id":"other","thread_name":"not this"}
+{"id":"named","thread_name":"new name"}
+"#,
+        )
+        .unwrap();
+        let mut proc = process(9, "codex", "codex", "/repo");
+        proc.args.push(path.to_string_lossy().into_owned());
+        let sessions = discover(
+            &root,
+            &ProcessSnapshot {
+                processes: vec![proc],
+            },
+        )
+        .unwrap();
+        assert_eq!(sessions[0].name, "new name");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn items_become_traces_without_repeats() {
+        let root = test_root("trace");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("rollout.jsonl");
+        std::fs::write(
+            &path,
+            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"system rules"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n<cwd>/repo</cwd>\n</environment_context>"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fix it"}]}}
+{"type":"event_msg","payload":{"type":"agent_reasoning","text":"**Plan**"}}
+{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"**Plan**"}],"encrypted_content":"x"}}
+{"type":"response_item","payload":{"type":"reasoning","summary":[],"encrypted_content":"x"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"ls"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","output":[{"type":"input_text","text":"a.rs"}]}}
+{"type":"response_item","payload":{"type":"function_call_output","output":"done"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"Fixed."}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixed."}]}}
+"#,
+        )
+        .unwrap();
+        let trace = parse_rollout_record(&path).unwrap().detail.activity.trace;
+        let got: Vec<(TraceKind, &str)> = trace.iter().map(|t| (t.kind, t.text.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                (TraceKind::Prompt, "fix it"),
+                (TraceKind::Thinking, "**Plan**"),
+                (TraceKind::Tool, "ls"),
+                (TraceKind::Result, "a.rs"),
+                (TraceKind::Result, "done"),
+                (TraceKind::Reply, "Fixed."),
+            ]
         );
         std::fs::remove_dir_all(root).ok();
     }

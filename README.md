@@ -10,7 +10,8 @@ A terminal dashboard for your live Claude Code, Codex, and Pi sessions. It is `l
 - **Shows the status** of each session: waiting for you, busy, or idle.
 - **Shows context use** as a coloured bar per session.
 - **Lists subagents** and opens the full thread of each one.
-- **Streams tool calls**, newest first. You can open a call or copy its command.
+- **Streams the session trace**, newest first: prompts, thinking, replies, tool calls, and
+  results. You can open a trace or copy its text.
 - **Opens the raw log** or a readable Markdown digest in your editor.
 - **Prints a plain-text table** with `--once`, for scripts and pipes.
 - **Read-only.** It reads local files. It does not call an API or change agent state.
@@ -71,7 +72,7 @@ Press `s` to change the sort order:
 | Key                     | Action                                                     |
 | ----------------------- | ---------------------------------------------------------- |
 | `j` `k` `↑` `↓`         | Move between sessions, or move the cursor in a focused pane |
-| `enter`                 | Focus the pane, then open the tool call or agent under the cursor |
+| `enter`                 | Focus the pane, then open the trace or agent under the cursor |
 | `esc`                   | Go back to the session list. From the list, quit.          |
 | `tab` `l` `→`           | Next pane                                                  |
 | `shift-tab` `h` `←`     | Previous pane                                              |
@@ -97,12 +98,12 @@ The coloured border shows which half has the keys: the session list or the pane.
 | `o`                     | Open the agent's raw log     |
 | `esc` `enter` `q`       | Close the thread             |
 
-### Open tool call
+### Open trace
 
 | Key                     | Action                         |
 | ----------------------- | ------------------------------ |
-| `y`                     | Copy the full command          |
-| `esc` `enter` `q`       | Close the tool call            |
+| `y`                     | Copy the full text             |
+| `esc` `enter` `q`       | Close the trace                |
 
 ## The panes
 
@@ -138,8 +139,12 @@ The coloured border shows which half has the keys: the session list or the pane.
 - The skill or MCP tool that drives the turn.
 - The length of the last turn.
 - The files that the session edited.
-- Every tool call, newest first. Each row shows the summary of the call and the command.
-- Press `enter` to open a call. Press `y` to copy its full command.
+- Every trace, newest first: your prompts, the thinking, the replies, the tool calls, and the
+  tool results. Each trace uses one row.
+- When the pane has focus, the bottom of the screen shows the full text of the row under the
+  cursor.
+- Press `enter` to open a trace. Press `y` to copy its full text.
+- Codex encrypts most of its reasoning. Only the reasoning summaries show as thinking.
 
 ## Editor and digest
 
@@ -178,10 +183,11 @@ write to Claude Code, Codex, or Pi state.
 | `~/.claude/sessions/<pid>.json` | The live session registry: pid, session id, directory, name, and status |
 | `~/.claude/projects/<dir>/<session>.jsonl` | Token usage, model, title, branch, permission mode, worktree, pull request, last prompt, and activity |
 | `~/.claude/projects/<dir>/<session>/subagents/` | One `meta.json` for each subagent |
-| `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` | Codex session metadata, lifecycle, messages, tools, and token events |
+| `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` | Codex session metadata, lifecycle, messages, reasoning summaries, tools, and token events |
+| `$CODEX_HOME/session_index.jsonl` | Codex thread names |
 | `$PI_CODING_AGENT_SESSION_DIR` (or `~/.pi/agent/sessions`) | Pi session headers, active-branch messages, model changes, and tools |
 | `ps` | CPU and memory for each session process |
-| `wl-copy`, `xclip`, `xsel`, or `pbcopy` | The first one installed, to copy a tool call |
+| `wl-copy`, `xclip`, `xsel`, or `pbcopy` | The first one installed, to copy a trace |
 
 - A registry file stays after its process stops. `dancefloor` checks each entry against `ps`,
   so a crashed session goes away on the next refresh.

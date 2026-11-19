@@ -1,6 +1,6 @@
 use crate::model::{
-    ClientKind, ContextUsage, Detail, ProcessSnapshot, Session, Status, ToolCall, PROMPT_CHARS_MAX,
-    SESSIONS_MAX,
+    ClientKind, ContextUsage, Detail, ProcessSnapshot, Session, Status, Trace, TraceKind,
+    PROMPT_CHARS_MAX, SESSIONS_MAX,
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -68,7 +68,7 @@ pub fn discover(sessions_dir: &Path, processes: &ProcessSnapshot) -> Result<Vec<
         }
         let status = if idle {
             Status::Idle
-        } else if detail.last_prompt.is_some() || !detail.activity.tools.is_empty() {
+        } else if detail.last_prompt.is_some() || !detail.activity.trace.is_empty() {
             Status::Busy
         } else {
             Status::Other
@@ -232,6 +232,27 @@ fn active_path(entries: &[Value]) -> Vec<&Value> {
     path
 }
 
+/// One assistant part as a trace.
+fn assistant_trace(part: &Value) -> Option<Trace> {
+    let text = |key: &str| part.get(key).and_then(Value::as_str).unwrap_or("");
+    Some(match part.get("type").and_then(Value::as_str)? {
+        "thinking" => Trace::text(TraceKind::Thinking, text("thinking")),
+        "text" => Trace::text(TraceKind::Reply, text("text")),
+        "toolCall" => {
+            let args = part.get("arguments");
+            // A bash call reads best as its command.
+            let shown = args
+                .and_then(|a| a.get("command"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| args.map(Value::to_string))
+                .unwrap_or_default();
+            Trace::tool(text("name"), "", shown)
+        }
+        _ => return None,
+    })
+}
+
 fn parse_session_record(path: &Path) -> Result<ParsedSession> {
     let text = std::fs::read_to_string(path)?;
     let mut id: String = path
@@ -280,6 +301,20 @@ fn parse_session_record(path: &Path) -> Result<ParsedSession> {
                 match message.get("role").and_then(Value::as_str).unwrap_or("") {
                     "user" => {
                         detail.last_prompt = message.get("content").and_then(text_content);
+                        if let Some(text) = &detail.last_prompt {
+                            detail
+                                .activity
+                                .record_trace(Trace::text(TraceKind::Prompt, text));
+                        }
+                    }
+                    "toolResult" => {
+                        let text = message
+                            .get("content")
+                            .and_then(text_content)
+                            .unwrap_or_default();
+                        detail
+                            .activity
+                            .record_trace(Trace::text(TraceKind::Result, &text));
                     }
                     "assistant" => {
                         detail.model = message
@@ -304,21 +339,10 @@ fn parse_session_record(path: &Path) -> Result<ParsedSession> {
                             detail.usage = Some(context);
                         }
                         if let Some(content) = message.get("content").and_then(Value::as_array) {
-                            for call in content.iter().filter(|part| {
-                                part.get("type").and_then(Value::as_str) == Some("toolCall")
-                            }) {
-                                detail.activity.record_tool(ToolCall {
-                                    name: call
-                                        .get("name")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("tool")
-                                        .to_owned(),
-                                    summary: String::new(),
-                                    detail: call
-                                        .get("arguments")
-                                        .map(Value::to_string)
-                                        .unwrap_or_default(),
-                                });
+                            for part in content {
+                                if let Some(trace) = assistant_trace(part) {
+                                    detail.activity.record_trace(trace);
+                                }
                             }
                         }
                     }
@@ -435,7 +459,17 @@ mod tests {
         assert_eq!(parsed.detail.last_prompt.as_deref(), Some("active prompt"));
         assert_eq!(parsed.detail.model.as_deref(), Some("model-new"));
         assert_eq!(parsed.detail.usage.unwrap().total(), 37);
-        assert_eq!(parsed.detail.activity.tools.len(), 1);
+        assert_eq!(
+            parsed
+                .detail
+                .activity
+                .trace
+                .iter()
+                .filter(|t| t.kind == TraceKind::Tool)
+                .count(),
+            1
+        );
+        assert_eq!(parsed.detail.activity.trace.len(), 6);
         assert!(parsed.idle);
         std::fs::remove_dir_all(root).ok();
     }

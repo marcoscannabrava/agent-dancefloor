@@ -68,6 +68,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     draw_header(frame, app, header);
 
+    // Browsing the trace docks its full text at the bottom.
+    let preview = preview_rows(app, body);
+    let [body, dock] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(preview)]).areas(body);
+    if preview > 0 {
+        activity::draw_preview(frame, app, dock);
+    }
+
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(38), Constraint::Min(0)]).areas(body);
     list::draw(frame, app, left);
@@ -75,8 +83,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     draw_footer(frame, app, footer);
 
-    if app.focus == Focus::Tool {
-        activity::draw_tool(frame, app, frame.area());
+    if app.focus == Focus::Trace {
+        activity::draw_trace(frame, app, frame.area());
     }
     if app.focus == Focus::Thread {
         thread::draw(frame, app, frame.area());
@@ -84,6 +92,18 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if app.show_help {
         draw_help(frame, frame.area());
     }
+}
+
+/// Preview height: fits the text, at most a third.
+fn preview_rows(app: &App, body: Rect) -> u16 {
+    if app.focus != Focus::Pane || app.tab != crate::app::Tab::Activity {
+        return 0;
+    }
+    let wanted = activity::preview_height(app, body.width);
+    if wanted == 0 {
+        return 0;
+    }
+    wanted.clamp(3, (body.height / 3).max(3))
 }
 
 fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
@@ -177,7 +197,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("1-5", "jump"),
             ("q", "quit"),
         ],
-        Focus::Tool => &[("y", "copy"), ("esc", "close")],
+        Focus::Trace => &[("y", "copy"), ("esc", "close")],
         Focus::Thread => &[
             ("j/k", "scroll"),
             ("space/b", "page"),
@@ -219,7 +239,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         label_value("1 - 5", "Detail / Agents / Prompt / Usage / Activity"),
         label_value("s", "cycle sort order"),
         label_value("r", "refresh now"),
-        label_value("y", "copy an open tool call"),
+        label_value("y", "copy an open trace"),
         label_value("g / G", "top or end of an agent thread"),
         label_value("o", "open the raw log in $EDITOR"),
         label_value("O", "open a digest: thinking, commands, agents"),

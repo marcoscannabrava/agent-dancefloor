@@ -13,9 +13,9 @@ use std::time::SystemTime;
 use serde_json::Value;
 
 use crate::model::{
-    ContextUsage, Detail, Driver, PullRequest, ToolCall, Turn, Worktree, LONG_CONTEXT_SUFFIX,
-    MODEL_SYNTHETIC, PROMPT_CHARS_MAX, PROMPT_SEARCH_BYTES_MAX, PROMPT_SEARCH_CHUNK_BYTES,
-    TOOL_DETAIL_CHARS_MAX, TRANSCRIPT_LINES_MAX, TRANSCRIPT_TAIL_BYTES_MAX,
+    cap_text, ContextUsage, Detail, Driver, PullRequest, Trace, TraceKind, Turn, Worktree,
+    LONG_CONTEXT_SUFFIX, MODEL_SYNTHETIC, PROMPT_CHARS_MAX, PROMPT_SEARCH_BYTES_MAX,
+    PROMPT_SEARCH_CHUNK_BYTES, TRANSCRIPT_LINES_MAX, TRANSCRIPT_TAIL_BYTES_MAX,
 };
 
 /// Find `projects/*/<session_id>.jsonl`.
@@ -205,6 +205,7 @@ fn parse_entry(entry: &Value, detail: &mut Detail, pending: &mut Pending) {
         "user" => {
             // The prompt is named by a `last-prompt` line rather than being the
             // newest user entry, because tool results are user entries too.
+            record_user_traces(entry, detail);
             if let Some(text) = user_prompt_text(entry) {
                 if let Some(uuid) = entry.get("uuid").and_then(Value::as_str) {
                     pending
@@ -249,7 +250,7 @@ fn parse_assistant(entry: &Value, detail: &mut Detail) {
     // Every line of a turn carries the same attribution, and a turn that no
     // skill drives carries none, so the newest line is always the right answer.
     detail.activity.driver = read_driver(entry);
-    record_tool_calls(message, detail);
+    record_assistant_traces(message, detail);
 
     if let Some(effort) = entry.get("effort").and_then(Value::as_str) {
         detail.effort = Some(effort.to_string());
@@ -319,32 +320,76 @@ const TOOL_DETAIL_KEYS: [&str; 7] = [
     "prompt",
 ];
 
-fn record_tool_calls(message: &Value, detail: &mut Detail) {
+/// Thinking, replies, and tool calls, in block order.
+fn record_assistant_traces(message: &Value, detail: &mut Detail) {
     let Some(blocks) = message.get("content").and_then(Value::as_array) else {
         return;
     };
     for block in blocks {
-        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
-            continue;
-        }
-        let Some(name) = block.get("name").and_then(Value::as_str) else {
-            continue;
+        let text = |key: &str| block.get(key).and_then(Value::as_str).unwrap_or("");
+        let trace = match block.get("type").and_then(Value::as_str) {
+            Some("thinking") => Trace::text(TraceKind::Thinking, text("thinking")),
+            Some("text") => Trace::text(TraceKind::Reply, text("text")),
+            Some("tool_use") => {
+                let Some(name) = block.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                tool_trace(name, block.get("input"))
+            }
+            _ => continue,
         };
-        let input = block.get("input");
-        detail.activity.record_tool(ToolCall {
-            name: tool_name(name),
-            summary: tool_field(input, |map| {
-                map.get(TOOL_SUMMARY_KEY).and_then(Value::as_str)
-            }),
-            detail: tool_field(input, |map| {
-                TOOL_DETAIL_KEYS
-                    .iter()
-                    .find_map(|key| map.get(*key).and_then(Value::as_str))
-                    // An MCP call matches none of the keys above, so it falls
-                    // back to whatever string it does carry.
-                    .or_else(|| map.values().find_map(Value::as_str))
-            }),
-        });
+        detail.activity.record_trace(trace);
+    }
+}
+
+fn tool_trace(name: &str, input: Option<&Value>) -> Trace {
+    Trace::tool(
+        tool_name(name),
+        tool_field(input, |map| {
+            map.get(TOOL_SUMMARY_KEY).and_then(Value::as_str)
+        }),
+        tool_field(input, |map| {
+            TOOL_DETAIL_KEYS
+                .iter()
+                .find_map(|key| map.get(*key).and_then(Value::as_str))
+                // An MCP call matches none of the keys above, so it falls
+                // back to whatever string it does carry.
+                .or_else(|| map.values().find_map(Value::as_str))
+        }),
+    )
+}
+
+/// A typed prompt, or the results of tool calls.
+fn record_user_traces(entry: &Value, detail: &mut Detail) {
+    if let Some(text) = user_prompt_text(entry) {
+        detail
+            .activity
+            .record_trace(Trace::text(TraceKind::Prompt, &text));
+        return;
+    }
+    let Some(blocks) = entry.pointer("/message/content").and_then(Value::as_array) else {
+        return;
+    };
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+            let text = block.get("content").map(block_text).unwrap_or_default();
+            detail
+                .activity
+                .record_trace(Trace::text(TraceKind::Result, &text));
+        }
+    }
+}
+
+/// Text of a string or of text blocks.
+fn block_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
     }
 }
 
@@ -354,20 +399,17 @@ fn tool_name(raw: &str) -> String {
     raw.rsplit("__").next().unwrap_or(raw).to_string()
 }
 
-/// Pull one input out of a call and flatten it to a single line. A command spans
-/// lines and a prompt spans paragraphs, and both are shown one row at a time.
+/// Pull one input out of a call. Newlines are kept for the preview; the pane
+/// flattens the row itself.
 fn tool_field<'a>(
     input: Option<&'a Value>,
     pick: impl Fn(&'a serde_json::Map<String, Value>) -> Option<&'a str>,
 ) -> String {
-    let Some(text) = input.and_then(Value::as_object).and_then(pick) else {
-        return String::new();
-    };
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= TOOL_DETAIL_CHARS_MAX {
-        return flat;
-    }
-    flat.chars().take(TOOL_DETAIL_CHARS_MAX).collect::<String>() + "…"
+    input
+        .and_then(Value::as_object)
+        .and_then(pick)
+        .map(cap_text)
+        .unwrap_or_default()
 }
 
 fn parse_system(entry: &Value, detail: &mut Detail) {
@@ -516,7 +558,7 @@ fn user_prompt_text(entry: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{TOOL_CALLS_MAX, TOOL_DETAIL_CHARS_MAX};
+    use crate::model::{one_line, TOOL_DETAIL_CHARS_MAX, TRACE_MAX};
 
     /// A transcript shaped like the real thing: metadata lines, a tool result
     /// that must not be mistaken for a prompt, and a subagent line that must not
@@ -646,21 +688,50 @@ mod tests {
     #[test]
     fn tool_calls_are_kept_in_the_order_they_ran() {
         let activity = activity();
-        assert_eq!(activity.tools.len(), 2);
+        assert_eq!(activity.trace.len(), 2);
         // Bash carries both, and both are kept: the summary says why the call
         // ran, and only the command says what it will do.
-        assert_eq!(activity.tools[0].name, "Bash");
-        assert_eq!(activity.tools[0].summary, "Run the test suite");
-        assert_eq!(activity.tools[0].detail, "cargo test --quiet");
+        assert_eq!(activity.trace[0].name, "Bash");
+        assert_eq!(activity.trace[0].summary, "Run the test suite");
+        assert_eq!(one_line(&activity.trace[0].text), "cargo test --quiet");
         // An MCP tool keeps its last segment and falls back to its only input.
-        assert_eq!(activity.tools[1].name, "get_issue");
-        assert_eq!(activity.tools[1].summary, "");
-        assert_eq!(activity.tools[1].detail, "ENG-2766");
+        assert_eq!(activity.trace[1].name, "get_issue");
+        assert_eq!(activity.trace[1].summary, "");
+        assert_eq!(activity.trace[1].text, "ENG-2766");
+    }
+
+    #[test]
+    fn thinking_replies_and_results_are_traced_in_order() {
+        let lines: Vec<String> = [
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"fix it"}}"#,
+            r#"{"type":"assistant","message":{"model":"claude-opus-5","content":[{"type":"thinking","thinking":"look first"}]}}"#,
+            r#"{"type":"assistant","message":{"model":"claude-opus-5","content":[{"type":"text","text":"On it."}]}}"#,
+            r#"{"type":"assistant","message":{"model":"claude-opus-5","content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":"a\nb"}]}]}}"#,
+        ]
+        .iter()
+        .map(|line| line.to_string())
+        .collect();
+        let mut detail = Detail::default();
+        parse_lines(&lines, &mut detail);
+        let kinds: Vec<TraceKind> = detail.activity.trace.iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                TraceKind::Prompt,
+                TraceKind::Thinking,
+                TraceKind::Reply,
+                TraceKind::Tool,
+                TraceKind::Result
+            ]
+        );
+        assert_eq!(detail.activity.trace[1].text, "look first");
+        assert_eq!(detail.activity.trace[4].text, "a\nb");
     }
 
     #[test]
     fn a_subagents_tool_calls_stay_out_of_the_parent() {
-        assert!(!activity().tools.iter().any(|call| call.name == "Grep"));
+        assert!(!activity().trace.iter().any(|call| call.name == "Grep"));
     }
 
     #[test]
@@ -731,22 +802,22 @@ mod tests {
     #[test]
     fn the_activity_ring_stays_bounded() {
         let call = r#"{"type":"assistant","message":{"model":"claude-opus-5","content":[{"type":"tool_use","name":"Read","input":{"file_path":"/repo/src/app.rs"}}]}}"#;
-        let lines: Vec<String> =
-            std::iter::repeat_n(call.to_string(), TOOL_CALLS_MAX * 3).collect();
+        let lines: Vec<String> = std::iter::repeat_n(call.to_string(), TRACE_MAX * 3).collect();
 
         let mut detail = Detail::default();
         parse_lines(&lines, &mut detail);
-        assert_eq!(detail.activity.tools.len(), TOOL_CALLS_MAX);
+        assert_eq!(detail.activity.trace.len(), TRACE_MAX);
     }
 
-    /// A bash command spans lines, and the pane shows it one row at a time.
+    /// The preview shows the newlines; the row flattens them.
     #[test]
-    fn a_multiline_command_collapses_to_one_line() {
+    fn a_multiline_command_keeps_its_lines() {
         let input = serde_json::json!({"command": "first\n  second\n\tthird"});
         let detail = tool_field(Some(&input), |map| {
             map.get("command").and_then(Value::as_str)
         });
-        assert_eq!(detail, "first second third");
+        assert_eq!(detail, "first\n  second\n\tthird");
+        assert_eq!(one_line(&detail), "first second third");
     }
 
     /// The open call is copied whole, so what is held has to be the whole thing
