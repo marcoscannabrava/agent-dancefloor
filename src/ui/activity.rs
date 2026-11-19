@@ -2,7 +2,8 @@
 //!
 //! The recap leads because one sentence of prose beats a hundred tool names when
 //! you are scanning a fleet. Under it sit the files the session changed, then
-//! every tool call in the tail. The pane scrolls, so nothing is cut for length.
+//! every trace in the tail: prompts, thinking, replies, tool calls, and
+//! results. The pane scrolls, so nothing is cut for length.
 //!
 //! Rows are built at a fixed width and never wrapped by the widget. That is what
 //! makes scrolling exact: one row of content is one row of screen, so the offset
@@ -15,10 +16,10 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Focus};
-use crate::model::{duration_short, Activity, Session, ToolCall};
+use crate::model::{duration_short, one_line, Activity, Session, Trace, TraceKind};
 use crate::ui::{label_value, ACCENT, LABEL, SELECTED_BG};
 
-/// Two spaces of indent, the tool-name column, and the space after it.
+/// Two spaces of indent, the label column, and the space after it.
 const ROW_INDENT: usize = 15;
 
 /// One built row, and the tool it points at when it points at one.
@@ -50,7 +51,7 @@ pub fn draw(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
     // The position readout is pinned. Letting it scroll with the list would
     // take away the one thing that says where in the list you are.
     let [status, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-    if !activity.tools.is_empty() {
+    if !activity.trace.is_empty() {
         frame.render_widget(Paragraph::new(status_line(app, activity)), status);
     }
 
@@ -64,7 +65,7 @@ pub fn draw(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
     let anchor = focused
         .then(|| {
             rows.iter()
-                .position(|row| row.tool == Some(app.tool_cursor))
+                .position(|row| row.tool == Some(app.trace_cursor))
         })
         .flatten();
     let offset = anchor
@@ -77,7 +78,7 @@ pub fn draw(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
         .skip(offset)
         .take(height)
         .map(|row| {
-            if focused && row.tool == Some(app.tool_cursor) {
+            if focused && row.tool == Some(app.trace_cursor) {
                 highlight(row.line, width)
             } else {
                 row.line
@@ -91,14 +92,14 @@ pub fn draw(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
 /// Where the cursor is in the list, or how long the list is when nothing is
 /// browsing it yet.
 fn status_line(app: &App, activity: &Activity) -> Line<'static> {
-    let total = activity.tools.len();
+    let total = activity.trace.len();
     let mut spans = vec![
-        Span::styled("tools", Style::new().fg(ACCENT).bold()),
+        Span::styled("trace", Style::new().fg(ACCENT).bold()),
         Span::styled(
             if app.focus == Focus::Sessions {
                 format!("  {total}")
             } else {
-                format!("  {} of {total}", app.tool_cursor + 1)
+                format!("  {} of {total}", app.trace_cursor + 1)
             },
             Style::new().fg(LABEL),
         ),
@@ -119,7 +120,7 @@ fn build_rows(session: &Session, width: usize) -> Vec<Row> {
     let mut rows = recap_rows(activity, width);
     rows.extend(turn_rows(activity));
     rows.extend(file_rows(session, width));
-    rows.extend(tool_rows(activity, room));
+    rows.extend(trace_rows(activity, room));
     rows
 }
 
@@ -181,68 +182,130 @@ fn file_rows(session: &Session, width: usize) -> Vec<Row> {
 
 /// The list itself carries no heading: the pinned status row above the pane
 /// names it, and repeating that would cost a row of the list.
-fn tool_rows(activity: &Activity, room: usize) -> Vec<Row> {
+fn trace_rows(activity: &Activity, room: usize) -> Vec<Row> {
     activity
-        .tools
+        .trace
         .iter()
         .rev()
         .enumerate()
         .map(|(index, call)| Row {
-            line: tool_line(call, room),
+            line: trace_line(call, room),
             tool: Some(index),
         })
         .collect()
 }
 
-/// The summary and the command both, because a written summary says why a call
-/// ran and only the command itself says what it will do.
-fn tool_line(call: &ToolCall, room: usize) -> Line<'static> {
+/// One row per trace, text flattened to fit.
+fn trace_line(call: &Trace, room: usize) -> Line<'static> {
     // The trailing space is not padding: a tool name wider than the column would
     // otherwise run straight into what follows it.
-    let mut spans = vec![Span::styled(
-        format!("  {:<12} ", call.name),
-        Style::new().bold(),
-    )];
+    let (label, label_style, text_style) = match call.kind {
+        TraceKind::Tool => (
+            call.name.clone(),
+            Style::new().bold(),
+            Style::new().fg(Color::Gray),
+        ),
+        TraceKind::Prompt => (
+            "you".into(),
+            Style::new().fg(ACCENT).bold(),
+            Style::new().fg(ACCENT),
+        ),
+        TraceKind::Thinking => (
+            "thinking".into(),
+            Style::new().fg(LABEL).italic(),
+            Style::new().fg(LABEL).italic(),
+        ),
+        TraceKind::Reply => ("reply".into(), Style::new().bold(), Style::new()),
+        TraceKind::Result => (
+            "↳ result".into(),
+            Style::new().fg(LABEL),
+            Style::new().fg(LABEL),
+        ),
+    };
+    let mut spans = vec![Span::styled(format!("  {label:<12} "), label_style)];
 
-    let summary = clip(&call.summary, room);
+    // A written summary says why a call ran; only the command says what it does.
+    let summary = clip(&one_line(&call.summary), room);
     let mut left = room;
     if !summary.is_empty() {
         left = left.saturating_sub(summary.chars().count() + 3);
         spans.push(Span::raw(summary));
         spans.push(Span::styled(" · ", Style::new().fg(LABEL)));
     }
-    if !call.detail.is_empty() && left > 2 {
-        spans.push(Span::styled(
-            clip(&call.detail, left),
-            Style::new().fg(Color::Gray),
-        ));
+    if !call.text.is_empty() && left > 2 {
+        spans.push(Span::styled(clip(&one_line(&call.text), left), text_style));
     }
     Line::from(spans)
 }
 
-/// The whole command, for the one call the cursor is on. The pane has room for a
-/// row of it; this has room for the rest.
-pub fn draw_tool(frame: &mut Frame, app: &App, area: Rect) {
-    let Some(call) = app.selected_tool() else {
+/// The popup and preview title: the kind, and the tool name.
+fn trace_title(call: &Trace) -> String {
+    match call.kind {
+        TraceKind::Tool => format!(" tool · {} ", call.name),
+        kind => format!(" {} ", kind.label()),
+    }
+}
+
+/// Lines holding the full text of one trace.
+fn trace_body(call: &Trace) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if !call.summary.is_empty() {
+        lines.push(Line::raw(call.summary.clone()));
+        lines.push(Line::raw(""));
+    }
+    if call.text.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "This trace has no text.",
+            Style::new().fg(LABEL),
+        )));
+    }
+    lines.extend(
+        call.text
+            .lines()
+            .map(|line| Line::from(Span::styled(line.to_string(), Style::new().fg(Color::Gray)))),
+    );
+    lines
+}
+
+/// Full text of the trace under the cursor, docked at the screen bottom.
+pub fn draw_preview(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(call) = app.selected_trace() else {
+        return;
+    };
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(trace_body(call))
+            .block(
+                Block::bordered()
+                    .title(trace_title(call))
+                    .border_style(Style::new().fg(LABEL)),
+            )
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+/// The rows the preview needs at `width`, borders included.
+pub fn preview_height(app: &App, width: u16) -> u16 {
+    let Some(call) = app.selected_trace() else {
+        return 0;
+    };
+    let inner = width.saturating_sub(2) as usize;
+    let content: usize = trace_body(call)
+        .iter()
+        .map(|line| wrapped_height(line, inner))
+        .sum();
+    (content as u16).saturating_add(2)
+}
+
+/// The whole text of the trace the cursor is on. The pane has room for a row
+/// of it; this has room for the rest.
+pub fn draw_trace(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(call) = app.selected_trace() else {
         return;
     };
 
-    let mut lines = vec![Line::from(Span::styled(
-        call.name.clone(),
-        Style::new().fg(ACCENT).bold(),
-    ))];
-    if !call.summary.is_empty() {
-        lines.push(Line::raw(call.summary.clone()));
-    }
-    lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled(
-        if call.detail.is_empty() {
-            "This call carried no text input.".to_string()
-        } else {
-            call.detail.clone()
-        },
-        Style::new().fg(Color::Gray),
-    )));
+    let mut lines = trace_body(call);
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled(
         app.copy_notice
@@ -269,7 +332,7 @@ pub fn draw_tool(frame: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(lines)
             .block(
                 Block::bordered()
-                    .title(" tool call ")
+                    .title(trace_title(call))
                     .border_style(Style::new().fg(ACCENT)),
             )
             .wrap(Wrap { trim: false }),

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::digest::Step;
-use crate::model::{ClientKind, Limits, Session, SessionKey, Subagent, ToolCall};
+use crate::model::{ClientKind, Limits, Session, SessionKey, Subagent, Trace};
 use crate::{clipboard, digest, process, providers, settings, subagents, transcript};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +50,8 @@ pub enum Focus {
     Sessions,
     /// Arrows move the cursor inside the pane. `esc` steps back out.
     Pane,
-    /// The selected tool call, open in full. `esc` closes it.
-    Tool,
+    /// The selected trace, open in full. `esc` closes it.
+    Trace,
     /// The selected agent's thread, open in full. `esc` closes it.
     Thread,
 }
@@ -115,7 +115,7 @@ pub struct App {
     pub focus: Focus,
     /// Which tool the Activity pane points at, newest first. It survives a
     /// refresh, so a list that grows under the cursor does not move it.
-    pub tool_cursor: usize,
+    pub trace_cursor: usize,
     /// Which agent the Agents pane points at.
     pub agent_cursor: usize,
     pub thread: Option<Thread>,
@@ -149,7 +149,7 @@ impl App {
             tab: Tab::Detail,
             sort: Sort::Status,
             focus: Focus::Sessions,
-            tool_cursor: 0,
+            trace_cursor: 0,
             agent_cursor: 0,
             thread: None,
             copy_notice: None,
@@ -249,9 +249,9 @@ impl App {
 
         // The tail moves under the cursor on every refresh, so a list that lost
         // entries must not leave the cursor pointing past the end of it.
-        self.tool_cursor = self
-            .tool_cursor
-            .min(self.visible_tools().len().saturating_sub(1));
+        self.trace_cursor = self
+            .trace_cursor
+            .min(self.visible_trace().len().saturating_sub(1));
         self.agent_cursor = self
             .agent_cursor
             .min(self.visible_agents().len().saturating_sub(1));
@@ -304,7 +304,7 @@ impl App {
             return;
         }
         self.selected = (self.selected + 1) % self.sessions.len();
-        self.tool_cursor = 0;
+        self.trace_cursor = 0;
         self.agent_cursor = 0;
     }
 
@@ -317,30 +317,30 @@ impl App {
         } else {
             self.selected - 1
         };
-        self.tool_cursor = 0;
+        self.trace_cursor = 0;
         self.agent_cursor = 0;
     }
 
     /// The tools the Activity pane lists, newest first.
-    pub fn visible_tools(&self) -> &[ToolCall] {
+    pub fn visible_trace(&self) -> &[Trace] {
         self.selected_session()
-            .map(|session| session.detail.activity.tools.as_slice())
+            .map(|session| session.detail.activity.trace.as_slice())
             .unwrap_or(&[])
     }
 
-    pub fn selected_tool(&self) -> Option<&ToolCall> {
-        let tools = self.visible_tools();
-        tools.get(tools.len().checked_sub(self.tool_cursor + 1)?)
+    pub fn selected_trace(&self) -> Option<&Trace> {
+        let tools = self.visible_trace();
+        tools.get(tools.len().checked_sub(self.trace_cursor + 1)?)
     }
 
     /// Down the list is back in time, because the newest call is at the top.
-    pub fn select_next_tool(&mut self) {
-        let last = self.visible_tools().len().saturating_sub(1);
-        self.tool_cursor = (self.tool_cursor + 1).min(last);
+    pub fn select_next_trace(&mut self) {
+        let last = self.visible_trace().len().saturating_sub(1);
+        self.trace_cursor = (self.trace_cursor + 1).min(last);
     }
 
-    pub fn select_previous_tool(&mut self) {
-        self.tool_cursor = self.tool_cursor.saturating_sub(1);
+    pub fn select_previous_trace(&mut self) {
+        self.trace_cursor = self.trace_cursor.saturating_sub(1);
     }
 
     pub fn visible_agents(&self) -> &[Subagent] {
@@ -366,14 +366,14 @@ impl App {
     pub fn cursor_down(&mut self) {
         match self.tab {
             Tab::Agents => self.select_next_agent(),
-            _ => self.select_next_tool(),
+            _ => self.select_next_trace(),
         }
     }
 
     pub fn cursor_up(&mut self) {
         match self.tab {
             Tab::Agents => self.select_previous_agent(),
-            _ => self.select_previous_tool(),
+            _ => self.select_previous_trace(),
         }
     }
 
@@ -381,7 +381,7 @@ impl App {
     pub fn open_selected(&mut self) {
         match self.tab {
             Tab::Agents => self.open_thread(),
-            _ => self.open_tool(),
+            _ => self.open_trace(),
         }
     }
 
@@ -468,9 +468,9 @@ impl App {
     /// that `enter` and `esc` mean the same thing on every tab.
     pub fn focus_pane(&mut self) {
         self.focus = Focus::Pane;
-        self.tool_cursor = self
-            .tool_cursor
-            .min(self.visible_tools().len().saturating_sub(1));
+        self.trace_cursor = self
+            .trace_cursor
+            .min(self.visible_trace().len().saturating_sub(1));
         self.agent_cursor = self
             .agent_cursor
             .min(self.visible_agents().len().saturating_sub(1));
@@ -480,27 +480,27 @@ impl App {
         self.focus = Focus::Sessions;
     }
 
-    pub fn open_tool(&mut self) {
-        if self.selected_tool().is_some() {
+    pub fn open_trace(&mut self) {
+        if self.selected_trace().is_some() {
             self.copy_notice = None;
-            self.focus = Focus::Tool;
+            self.focus = Focus::Trace;
         }
     }
 
-    pub fn close_tool(&mut self) {
+    pub fn close_trace(&mut self) {
         self.copy_notice = None;
         self.focus = Focus::Pane;
     }
 
     /// The command is copied whole, not the row the pane had room for.
-    pub fn copy_tool(&mut self) {
-        let Some(tool) = self.selected_tool() else {
+    pub fn copy_trace(&mut self) {
+        let Some(tool) = self.selected_trace() else {
             return;
         };
-        let text = if tool.detail.is_empty() {
+        let text = if tool.text.is_empty() {
             tool.summary.clone()
         } else {
-            tool.detail.clone()
+            tool.text.clone()
         };
         if text.is_empty() {
             self.copy_notice = Some("nothing to copy".to_string());
