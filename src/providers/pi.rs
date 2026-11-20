@@ -78,7 +78,7 @@ pub fn discover(sessions_dir: &Path, processes: &ProcessSnapshot) -> Result<Vec<
             pid: p.pid,
             session_id: id,
             cwd,
-            name: detail.title.clone().unwrap_or_else(|| "(Pi)".into()),
+            name: String::new(),
             status,
             version: String::new(),
             kind: String::new(),

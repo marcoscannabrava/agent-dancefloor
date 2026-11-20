@@ -8,7 +8,7 @@ use ratatui::Frame;
 
 use crate::app::{App, Focus};
 use crate::model::{Limits, Session, Status};
-use crate::ui::{border_color, context_color, status_color, ACCENT, LABEL, SELECTED_BG};
+use crate::ui::{bar, border_color, context_color, status_color, ACCENT, LABEL, SELECTED_BG};
 
 const BAR_CELLS: u16 = 6;
 const PERCENT_CELLS: u16 = 4;
@@ -79,24 +79,29 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
 fn build_row<'a>(session: &'a Session, limits: Limits, name_width: u16, dir_width: u16) -> Row<'a> {
     let ratio = session.context_ratio(limits);
     let color = context_color(ratio);
+    let tag = format!("[{}] ", session.client.short_label());
 
     Row::new(vec![
         Cell::from(Span::styled(
             session.status.glyph(),
             glyph_style(session.status),
         )),
-        Cell::from(Span::styled(
-            elide(
-                &format!("[{}] {}", session.client.short_label(), session.name),
-                name_width as usize,
+        // The client tag is dim so the name reads first.
+        Cell::from(Line::from(vec![
+            Span::styled(tag.clone(), Style::new().fg(LABEL)),
+            Span::styled(
+                elide(
+                    &session.display_name(),
+                    (name_width as usize).saturating_sub(tag.chars().count()),
+                ),
+                name_style(session.status),
             ),
-            name_style(session.status),
-        )),
+        ])),
         Cell::from(Span::styled(
             elide(&session.dir_label(), dir_width as usize),
             Style::new().fg(LABEL),
         )),
-        Cell::from(Span::styled(bar(ratio), Style::new().fg(color))),
+        Cell::from(Span::styled(bar(ratio, BAR_CELLS as usize), Style::new().fg(color))),
         Cell::from(Span::styled(
             format!("{:>3.0}%", ratio * 100.0),
             Style::new().fg(color),
@@ -130,17 +135,5 @@ fn elide(text: &str, width: usize) -> String {
     }
     let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
     out.push('…');
-    out
-}
-
-/// A fixed-width block bar. Rounds up so any non-zero usage shows at least one
-/// filled cell — a session with context in it should never look empty.
-fn bar(ratio: f64) -> String {
-    let cells = BAR_CELLS as usize;
-    let filled = ((ratio * cells as f64).ceil() as usize).min(cells);
-    let mut out = String::with_capacity(cells * 3);
-    for cell in 0..cells {
-        out.push(if cell < filled { '█' } else { '░' });
-    }
     out
 }

@@ -91,11 +91,12 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         return;
     }
 
-    // An open tool call takes the arrows and `esc` for itself; anything else
-    // would move two cursors with one key.
+    // An open trace: arrows step to the next one.
     if app.focus == Focus::Trace {
         match code {
             KeyCode::Char('y') => app.copy_trace(),
+            KeyCode::Char('j') | KeyCode::Down => app.step_trace(1),
+            KeyCode::Char('k') | KeyCode::Up => app.step_trace(-1),
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.close_trace(),
             _ => {}
         }
@@ -199,7 +200,7 @@ fn print_snapshot(app: &App) {
             "{:<8} {:<7} {:<20} {:<18} {:>4.0}%  {:<16} {:>8}",
             session.status.label(),
             session.client.short_label(),
-            truncate(&session.name, 20),
+            truncate(&session.display_name(), 20),
             truncate(&session.dir_label(), 18),
             session.context_ratio(app.limits) * 100.0,
             truncate(session.detail.model.as_deref().unwrap_or("—"), 16),

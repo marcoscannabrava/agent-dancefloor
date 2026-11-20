@@ -3,13 +3,13 @@
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Gauge, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{Block, Paragraph, Tabs, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Focus, Tab};
 use crate::model::{duration_short, tokens_short, Session, Status};
 use crate::ui::activity::{clip, highlight};
-use crate::ui::{context_color, label_value, status_color, ACCENT, LABEL};
+use crate::ui::{bar, context_color, label_value, status_color, ACCENT, LABEL};
 
 pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
     let block = Block::bordered()
@@ -20,23 +20,7 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
     let [tabs_area, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
 
-    let titles: Vec<Line> = Tab::ALL
-        .iter()
-        .enumerate()
-        .map(|(index, tab)| {
-            Line::from(vec![
-                Span::styled(format!("{} ", index + 1), Style::new().fg(LABEL)),
-                Span::raw(tab.title()),
-            ])
-        })
-        .collect();
-    frame.render_widget(
-        Tabs::new(titles)
-            .select(app.tab.index())
-            .highlight_style(Style::new().fg(ACCENT).bold())
-            .divider(Span::styled(" │ ", Style::new().fg(LABEL))),
-        tabs_area,
-    );
+    frame.render_widget(tab_bar(app, tabs_area.width), tabs_area);
 
     let Some(session) = app.selected_session() else {
         frame.render_widget(
@@ -55,16 +39,61 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn draw_detail(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
-    let [info, gauge] = Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(area);
+/// The tab bar, shortened until it fits.
+fn tab_bar(app: &App, width: u16) -> Tabs<'static> {
+    // Numbers and wide dividers, then less.
+    let styles: [(bool, bool, &str); 4] = [
+        (true, true, " │ "),
+        (false, true, " │ "),
+        (false, true, "│"),
+        (true, false, "│"),
+    ];
+    let mut chosen = styles[styles.len() - 1];
+    for style in styles {
+        let (numbered, named, divider) = style;
+        let used: usize = Tab::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| tab_title(i, *tab, numbered, named).width() + 2)
+            .sum::<usize>()
+            + divider.chars().count() * (Tab::ALL.len() - 1);
+        if used <= width as usize {
+            chosen = style;
+            break;
+        }
+    }
+    let (numbered, named, divider) = chosen;
+    let titles: Vec<Line> = Tab::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, tab)| tab_title(i, *tab, numbered, named))
+        .collect();
+    Tabs::new(titles)
+        .select(app.tab.index())
+        .highlight_style(Style::new().fg(ACCENT).bold())
+        .divider(Span::styled(divider, Style::new().fg(LABEL)))
+}
 
+fn tab_title(index: usize, tab: Tab, numbered: bool, named: bool) -> Line<'static> {
+    let mut spans = Vec::new();
+    if numbered {
+        let gap = if named { " " } else { "" };
+        spans.push(Span::styled(format!("{}{gap}", index + 1), Style::new().fg(LABEL)));
+    }
+    if named {
+        spans.push(Span::raw(tab.title()));
+    }
+    Line::from(spans)
+}
+
+fn draw_detail(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
     let mut lines = heading_lines(session);
+    lines.insert(1, context_line(app, session, area.width));
     lines.extend(location_lines(session));
     lines.extend(runtime_lines(session));
     lines.extend(problem_lines(&session.detail));
 
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), info);
-    draw_context_gauge(frame, app, session, gauge);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
 /// Name, status, and how long the status has held.
@@ -75,7 +104,7 @@ fn heading_lines(session: &Session) -> Vec<Line<'static>> {
                 format!("{}  ", session.client.label()),
                 Style::new().fg(ACCENT).bold(),
             ),
-            Span::styled(session.name.clone(), Style::new().fg(ACCENT).bold()),
+            Span::styled(session.display_name(), Style::new().fg(ACCENT).bold()),
             Span::styled(
                 format!(
                     "  {} {}",
@@ -107,8 +136,9 @@ fn location_lines(session: &Session) -> Vec<Line<'static>> {
     let detail = &session.detail;
     let mut lines = Vec::new();
 
-    if let Some(title) = &detail.title {
-        lines.push(label_value("title", title.clone()));
+    // The heading shows the title; keep the client's name.
+    if !session.name.is_empty() && session.name != session.display_name() {
+        lines.push(label_value("name", session.name.clone()));
     }
     lines.push(label_value(
         "cwd",
@@ -217,7 +247,8 @@ fn problem_lines(detail: &crate::model::Detail) -> Vec<Line<'static>> {
     Vec::new()
 }
 
-fn draw_context_gauge(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
+/// Context use as one line: counts, a bar, the percent.
+fn context_line(app: &App, session: &Session, width: u16) -> Line<'static> {
     let used = session
         .detail
         .usage
@@ -226,31 +257,29 @@ fn draw_context_gauge(frame: &mut Frame, app: &App, session: &Session, area: Rec
         .unwrap_or(0);
     let (limit, source) = session.context_limit(app.limits);
     let ratio = session.context_ratio(app.limits);
+    let color = context_color(ratio);
 
-    // The counts sit in the title and only the percentage rides the bar: a long
-    // label centred over a partly-filled gauge is unreadable at either end.
     // The `~` means nobody said what the window is, so 200k is the fallback.
-    let title = Line::from(vec![
-        Span::styled(" context  ", Style::new().fg(LABEL)),
-        Span::styled(tokens_short(used), Style::new().fg(context_color(ratio))),
-        Span::styled(
-            format!(
-                " / {}{}",
-                tokens_short(limit),
-                if source.is_guess() { "~" } else { "" }
-            ),
-            Style::new().fg(LABEL),
-        ),
-    ]);
-
-    frame.render_widget(
-        Gauge::default()
-            .block(Block::default().title(title))
-            .gauge_style(Style::new().fg(context_color(ratio)))
-            .ratio(ratio)
-            .label(format!("{:.0}%", ratio * 100.0)),
-        area,
+    let counts = format!(
+        "{} / {}{}",
+        tokens_short(used),
+        tokens_short(limit),
+        if source.is_guess() { "~" } else { "" }
     );
+    let percent = format!(" {:>3.0}%", ratio * 100.0);
+    let fixed = 12 + counts.chars().count() + 2 + percent.len();
+    let cells = (width as usize).saturating_sub(fixed).min(30);
+
+    let mut spans = vec![
+        Span::styled(format!("{:<12}", "context"), Style::new().fg(LABEL)),
+        Span::styled(counts, Style::new().fg(color)),
+    ];
+    if cells > 0 {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(bar(ratio, cells), Style::new().fg(color)));
+    }
+    spans.push(Span::styled(percent, Style::new().fg(color)));
+    Line::from(spans)
 }
 
 fn draw_agents(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
@@ -380,14 +409,12 @@ fn draw_prompt(frame: &mut Frame, session: &Session, area: Rect) {
 }
 
 fn draw_usage(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
-    let [breakdown, gauge] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(area);
-
     let detail = &session.detail;
-    let mut lines = vec![Line::from(Span::styled(
-        "newest request",
-        Style::new().fg(ACCENT).bold(),
-    ))];
+    let mut lines = vec![
+        context_line(app, session, area.width),
+        Line::raw(""),
+        Line::from(Span::styled("newest request", Style::new().fg(ACCENT).bold())),
+    ];
 
     match &detail.usage {
         Some(usage) => {
@@ -439,6 +466,5 @@ fn draw_usage(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
         lines.push(label_value("tier", tier.clone()));
     }
 
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), breakdown);
-    draw_context_gauge(frame, app, session, gauge);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }

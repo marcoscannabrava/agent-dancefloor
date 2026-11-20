@@ -109,7 +109,7 @@ pub fn discover(home: &Path, processes: &ProcessSnapshot) -> Result<Vec<Session>
             pid: process.pid,
             session_id: id,
             cwd,
-            name: detail.title.clone().unwrap_or_else(|| "(Codex)".into()),
+            name: String::new(),
             status,
             version: String::new(),
             kind: String::new(),
@@ -611,7 +611,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(sessions[0].name, "new name");
+        assert_eq!(sessions[0].display_name(), "new name");
         std::fs::remove_dir_all(root).ok();
     }
 

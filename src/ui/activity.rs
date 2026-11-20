@@ -123,6 +123,8 @@ fn status_line(app: &App, activity: &Activity) -> Line<'static> {
             "  enter to browse",
             Style::new().fg(Color::Gray),
         ));
+    } else if app.focus == Focus::Pane {
+        spans.push(Span::styled("  / to filter", Style::new().fg(Color::Gray)));
     }
     Line::from(spans)
 }
@@ -144,9 +146,26 @@ fn build_rows(app: &App, session: &Session, width: usize) -> Vec<Row> {
     rows
 }
 
+/// Example queries for the filter.
+const FILTER_GUIDE: [(&str, &str); 3] = [
+    ("type:bash", "only Bash calls"),
+    ("cargo test", "traces with these words"),
+    ("type:bash cargo", "Bash calls with cargo"),
+];
+
 /// While typing, list the types to use.
 fn type_rows(app: &App, width: usize) -> Vec<Row> {
     let mut rows = Vec::new();
+    // An empty query shows how to filter.
+    if app.focus == Focus::Filter && app.trace_filter.is_empty() {
+        for (query, meaning) in FILTER_GUIDE {
+            rows.push(Row::plain(Line::from(vec![
+                Span::styled(format!("{query:<16}"), Style::new().fg(Color::Yellow)),
+                Span::styled(meaning, Style::new().fg(LABEL)),
+            ])));
+        }
+        rows.push(Row::plain(Line::raw("")));
+    }
     if app.focus == Focus::Filter {
         let names = type_names(app.all_trace()).join(" ");
         for text in wrap(&format!("type: {names}"), width) {
@@ -352,7 +371,13 @@ pub fn draw_trace(frame: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::from(Span::styled(
         app.copy_notice
             .clone()
-            .unwrap_or_else(|| "y to copy · esc to close".to_string()),
+            .unwrap_or_else(|| {
+                format!(
+                    "{} of {} · ↑/↓ prev/next · y copy · esc close",
+                    app.trace_cursor + 1,
+                    app.visible_trace().len()
+                )
+            }),
         Style::new().fg(LABEL),
     )));
 

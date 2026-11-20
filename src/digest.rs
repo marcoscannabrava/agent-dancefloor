@@ -320,7 +320,7 @@ fn agent_title(conversation: &Path) -> String {
 
 fn render(session: &Session, log: &Path, tracks: &[Track]) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "# {} · {}", session.name, session.client.label());
+    let _ = writeln!(out, "# {} · {}", session.display_name(), session.client.label());
     let _ = writeln!(out);
     let _ = writeln!(out, "- log: `{}`", log.display());
     let _ = writeln!(out, "- cwd: `{}`", session.cwd.display());
