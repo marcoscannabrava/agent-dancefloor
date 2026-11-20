@@ -82,7 +82,7 @@ pub fn scan(claude_home: &Path) -> Result<Vec<Session>> {
             pid: file.pid,
             session_id: file.session_id,
             cwd: PathBuf::from(file.cwd),
-            name: file.name.unwrap_or_else(|| "(unnamed)".to_string()),
+            name: file.name.unwrap_or_default(),
             status: Status::parse(file.status.as_deref().unwrap_or("")),
             version: file.version.unwrap_or_default(),
             kind: file.kind.unwrap_or_default(),

@@ -470,6 +470,17 @@ impl Session {
     pub fn key(&self) -> SessionKey {
         SessionKey::new(self.client, self.session_id.clone())
     }
+    /// The title, then the client's name, then the directory.
+    pub fn display_name(&self) -> String {
+        if let Some(title) = self.detail.title.as_deref().filter(|t| !t.trim().is_empty()) {
+            return title.to_string();
+        }
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        self.dir_label()
+    }
+
     /// Directory name only. Two sessions often share a repo, so the list shows
     /// this while the detail pane shows the full path.
     pub fn dir_label(&self) -> String {
@@ -610,6 +621,17 @@ pub fn duration_short(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_title_wins_then_the_name_then_the_dir() {
+        let mut s = session(0, 0);
+        s.detail.title = Some("Fix the login".into());
+        assert_eq!(s.display_name(), "Fix the login");
+        s.detail.title = None;
+        assert_eq!(s.display_name(), "one");
+        s.name.clear();
+        assert_eq!(s.display_name(), "repo");
+    }
 
     fn session(peak: u64, used: u64) -> Session {
         Session {

@@ -345,7 +345,7 @@ fn an_open_trace_shows_the_command_in_full() {
         screen.contains("Run the suite loudly"),
         "summary missing:\n{screen}"
     );
-    assert!(screen.contains("y to copy"), "copy hint missing:\n{screen}");
+    assert!(screen.contains("y copy"), "copy hint missing:\n{screen}");
     // Wrapped across the popup, so the tail is what proves it is all there.
     assert!(
         screen.contains("--verbose --verbose"),
@@ -692,4 +692,67 @@ fn a_filter_with_no_match_says_so() {
     assert!(app.selected_trace().is_none());
     let screen = render(&app, 120, 30);
     assert!(screen.contains("No trace matches"), "notice missing:\n{screen}");
+}
+
+#[test]
+fn the_list_shows_the_title_not_the_registry_name() {
+    let app = app_with(vec![populated_session()]);
+    let screen = render(&app, 120, 30);
+    assert!(screen.contains("[CL] Add the sub"), "title missing:\n{screen}");
+}
+
+#[test]
+fn a_nameless_session_shows_its_directory() {
+    let mut session = populated_session();
+    session.client = ClientKind::Codex;
+    session.name.clear();
+    session.detail.title = None;
+    let app = app_with(vec![session]);
+    let screen = render(&app, 120, 30);
+    assert!(screen.contains("[CX] dancefloor"), "dir missing:\n{screen}");
+}
+
+#[test]
+fn every_tab_fits_at_sixty_columns() {
+    let app = app_with(vec![populated_session()]);
+    let screen = render(&app, 60, 30);
+    assert!(screen.contains("Activity"), "tab clipped:\n{screen}");
+}
+
+#[test]
+fn a_narrow_screen_stacks_the_list_above_the_pane() {
+    let app = app_with(vec![populated_session()]);
+    let screen = render(&app, 70, 30);
+    let lines: Vec<&str> = screen.lines().collect();
+    let list = lines.iter().position(|l| l.contains("Sessions")).expect("list");
+    let tabs = lines.iter().position(|l| l.contains("Detail")).expect("tabs");
+    assert!(list < tabs, "not stacked:\n{screen}");
+}
+
+#[test]
+fn arrows_step_through_open_traces() {
+    let mut session = populated_session();
+    session.detail.activity.trace = vec![
+        Trace::tool("Bash", "older call", "echo older"),
+        Trace::tool("Bash", "newer call", "echo newer"),
+    ];
+    let mut app = app_with(vec![session]);
+    app.tab = Tab::Activity;
+    app.focus = Focus::Pane;
+    app.open_trace();
+    assert!(render(&app, 90, 30).contains("echo newer"));
+
+    app.step_trace(1);
+    let screen = render(&app, 90, 30);
+    assert!(screen.contains("echo older"), "did not step:\n{screen}");
+    assert!(screen.contains("2 of 2"), "position missing:\n{screen}");
+}
+
+#[test]
+fn an_empty_filter_explains_the_syntax() {
+    let mut app = app_with(vec![busy_session(3)]);
+    app.start_filter();
+    let screen = render(&app, 120, 40);
+    assert!(screen.contains("type:bash"), "guide missing:\n{screen}");
+    assert!(screen.contains("traces with these words"), "guide missing:\n{screen}");
 }

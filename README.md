@@ -52,7 +52,8 @@ Each row shows:
   - `●?` (yellow): the session waits for you.
   - `●`: busy.
   - `○`: idle.
-- **Name** of the session.
+- **Name** of the session. This is the session title when there is one. If not, it is the
+  name that the client gives, or else the directory.
 - **Context bar and percent:**
   - Green: below 60%.
   - Yellow: 60% to 85%.
@@ -115,14 +116,18 @@ With a filter set, `esc` in the pane clears the filter first.
 
 | Key                     | Action                         |
 | ----------------------- | ------------------------------ |
+| `j` `k` `↑` `↓`         | Show the next or previous trace |
 | `y`                     | Copy the full text             |
 | `esc` `enter` `q`       | Close the trace                |
 
 ## The panes
 
+Under 90 columns, the session list goes above the panes.
+
 ### 1. Detail
 
 - Session name and status, and how long it has had that status.
+- Context use as a bar.
 - Directory, git branch, worktree, and pull request.
 - Model and permission mode.
 - Uptime, and CPU and memory of the process.
@@ -157,7 +162,8 @@ With a filter set, `esc` in the pane clears the filter first.
 - When the pane has focus, the bottom of the screen shows the full text of the row under the
   cursor.
 - Press `enter` to open a trace. Press `y` to copy its full text.
-- Press `/` to filter the list. The list changes as you type.
+- Press `/` to filter the list. The list changes as you type. An empty filter shows
+  examples.
   - `type:reply` keeps one type of trace. The types are `you`, `thinking`, `reply`, `tool`,
     `result`, and each tool name, such as `type:bash`.
   - Two `type:` words keep traces of either type.

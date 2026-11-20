@@ -273,7 +273,7 @@ impl App {
                 self.sessions
                     .sort_by(|a, b| match (a.status as u8).cmp(&(b.status as u8)) {
                         std::cmp::Ordering::Equal => {
-                            a.name.to_lowercase().cmp(&b.name.to_lowercase())
+                            a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase())
                         }
                         other => other,
                     })
@@ -290,7 +290,7 @@ impl App {
                 a.dir_label()
                     .to_lowercase()
                     .cmp(&b.dir_label().to_lowercase())
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    .then_with(|| a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase()))
             }),
         }
     }
@@ -526,6 +526,16 @@ impl App {
         if self.selected_trace().is_some() {
             self.copy_notice = None;
             self.focus = Focus::Trace;
+        }
+    }
+
+    /// Show the next (1) or previous (-1) trace.
+    pub fn step_trace(&mut self, step: isize) {
+        self.copy_notice = None;
+        if step > 0 {
+            self.select_next_trace();
+        } else {
+            self.select_previous_trace();
         }
     }
 

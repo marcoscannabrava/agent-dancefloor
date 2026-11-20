@@ -51,6 +51,19 @@ pub fn status_color(status: crate::model::Status) -> Color {
     }
 }
 
+/// A bar in eighth blocks, `cells` wide.
+/// Any use shows at least one sliver.
+pub fn bar(ratio: f64, cells: usize) -> String {
+    const PARTS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+    let eighths = ((ratio.clamp(0.0, 1.0) * (cells * 8) as f64).ceil() as usize).min(cells * 8);
+    let mut out = String::with_capacity(cells * 3);
+    for cell in 0..cells {
+        let filled = eighths.saturating_sub(cell * 8).min(8);
+        out.push(if filled == 0 { ' ' } else { PARTS[filled - 1] });
+    }
+    out
+}
+
 pub fn label_value<'a>(label: &'a str, value: impl Into<String>) -> Line<'a> {
     Line::from(vec![
         Span::styled(format!("{label:<12}"), Style::new().fg(LABEL)),
@@ -76,10 +89,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
         activity::draw_preview(frame, app, dock);
     }
 
-    let [left, right] =
-        Layout::horizontal([Constraint::Percentage(38), Constraint::Min(0)]).areas(body);
-    list::draw(frame, app, left);
-    detail::draw(frame, app, right);
+    let [list_area, pane_area] = split_body(app, body);
+    list::draw(frame, app, list_area);
+    detail::draw(frame, app, pane_area);
 
     draw_footer(frame, app, footer);
 
@@ -92,6 +104,21 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if app.show_help {
         draw_help(frame, frame.area());
     }
+}
+
+/// Below this width the list sits above the pane.
+const STACK_BELOW: u16 = 90;
+
+/// Side by side, or stacked on narrow screens.
+fn split_body(app: &App, body: Rect) -> [Rect; 2] {
+    if body.width >= STACK_BELOW {
+        return Layout::horizontal([Constraint::Percentage(38), Constraint::Min(0)]).areas(body);
+    }
+    // The empty hint needs four rows.
+    let rows_needed = if app.sessions.is_empty() { 4 } else { app.sessions.len() };
+    let wanted = rows_needed as u16 + 2;
+    let rows = wanted.min(body.height * 2 / 5).max(3.min(body.height));
+    Layout::vertical([Constraint::Length(rows), Constraint::Min(0)]).areas(body)
 }
 
 /// Preview height: fits the text, at most a third.
@@ -188,7 +215,6 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("tab", "pane"),
             ("1-5", "jump"),
             ("s", "sort"),
-            ("?", "help"),
             ("q", "quit"),
         ],
         Focus::Pane => &[
@@ -200,7 +226,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("1-5", "jump"),
             ("q", "quit"),
         ],
-        Focus::Trace => &[("y", "copy"), ("esc", "close")],
+        Focus::Trace => &[("↑/↓", "prev/next"), ("y", "copy"), ("esc", "close")],
         Focus::Filter => &[
             ("enter", "keep"),
             ("esc", "clear"),
@@ -215,10 +241,27 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("esc", "close"),
         ],
     };
+    // Add keys while they fit; keep room for help.
+    let help: &[(&str, &str)] = match app.focus {
+        Focus::Sessions | Focus::Pane => &[("?", "help")],
+        _ => &[],
+    };
+    let width = |pair: &(&str, &str)| pair.0.chars().count() + pair.1.chars().count() + 2;
+    let mut room = (area.width as usize).saturating_sub(help.iter().map(width).sum());
     let mut spans = Vec::new();
-    for (key, action) in keys {
+    let push = |spans: &mut Vec<Span>, (key, action): &(&str, &str)| {
         spans.push(Span::styled(format!(" {key} "), Style::new().fg(ACCENT)));
-        spans.push(Span::styled(*action, Style::new().fg(LABEL)));
+        spans.push(Span::styled(action.to_string(), Style::new().fg(LABEL)));
+    };
+    for pair in keys {
+        if width(pair) > room {
+            break;
+        }
+        room -= width(pair);
+        push(&mut spans, pair);
+    }
+    for pair in help {
+        push(&mut spans, pair);
     }
     if let Some(notice) = &app.notice {
         spans.push(Span::styled(
@@ -243,13 +286,14 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         label_value("k / ↑", "previous session"),
         label_value("enter", "focus the pane, then open a call or agent"),
         label_value("esc", "back to the session list"),
-        label_value("/", "filter Activity: type:bash, free text"),
+        label_value("/", "filter Activity: type:bash or words"),
         label_value("tab / l", "next pane"),
         label_value("shift-tab", "previous pane"),
         label_value("1 - 5", "Detail / Agents / Prompt / Usage / Activity"),
         label_value("s", "cycle sort order"),
         label_value("r", "refresh now"),
         label_value("y", "copy an open trace"),
+        label_value("↑ / ↓", "previous or next open trace"),
         label_value("g / G", "top or end of an agent thread"),
         label_value("o", "open the raw log in $EDITOR"),
         label_value("O", "open a digest: thinking, commands, agents"),
