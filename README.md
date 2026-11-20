@@ -74,6 +74,7 @@ Press `s` to change the sort order:
 | `j` `k` `↑` `↓`         | Move between sessions, or move the cursor in a focused pane |
 | `enter`                 | Focus the pane, then open the trace or agent under the cursor |
 | `esc`                   | Go back to the session list. From the list, quit.          |
+| `/`                     | Filter the Activity pane                                   |
 | `tab` `l` `→`           | Next pane                                                  |
 | `shift-tab` `h` `←`     | Previous pane                                              |
 | `1` to `5`              | Go to Detail, Agents, Prompt, Usage, or Activity           |
@@ -85,6 +86,18 @@ Press `s` to change the sort order:
 | `q` `ctrl-c`            | Quit                                                       |
 
 The coloured border shows which half has the keys: the session list or the pane.
+
+### Activity filter
+
+| Key                     | Action                                 |
+| ----------------------- | -------------------------------------- |
+| any text                | Change the filter                      |
+| `↑` `↓`                 | Move the cursor                        |
+| `enter`                 | Keep the filter and browse the list    |
+| `esc`                   | Clear the filter                       |
+| `ctrl-u`                | Erase the filter text                  |
+
+With a filter set, `esc` in the pane clears the filter first.
 
 ### Open agent thread
 
@@ -144,6 +157,12 @@ The coloured border shows which half has the keys: the session list or the pane.
 - When the pane has focus, the bottom of the screen shows the full text of the row under the
   cursor.
 - Press `enter` to open a trace. Press `y` to copy its full text.
+- Press `/` to filter the list. The list changes as you type.
+  - `type:reply` keeps one type of trace. The types are `you`, `thinking`, `reply`, `tool`,
+    `result`, and each tool name, such as `type:bash`.
+  - Two `type:` words keep traces of either type.
+  - All other words must be in the trace. Case does not matter.
+  - Example: `type:bash cargo` shows the Bash calls that run cargo.
 - Codex encrypts most of its reasoning. Only the reasoning summaries show as thinking.
 
 ## Editor and digest

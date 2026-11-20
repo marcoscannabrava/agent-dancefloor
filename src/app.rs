@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::digest::Step;
 use crate::model::{ClientKind, Limits, Session, SessionKey, Subagent, Trace};
+use crate::filter::Filter;
 use crate::{clipboard, digest, process, providers, settings, subagents, transcript};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,8 @@ pub enum Focus {
     Trace,
     /// The selected agent's thread, open in full. `esc` closes it.
     Thread,
+    /// Typing the Activity filter. `enter` keeps it.
+    Filter,
 }
 
 /// One subagent's conversation, open on screen.
@@ -118,6 +121,8 @@ pub struct App {
     pub trace_cursor: usize,
     /// Which agent the Agents pane points at.
     pub agent_cursor: usize,
+    /// The Activity filter query, as typed.
+    pub trace_filter: String,
     pub thread: Option<Thread>,
     /// What the last copy did. Shown in the open tool, cleared when it closes.
     pub copy_notice: Option<String>,
@@ -151,6 +156,7 @@ impl App {
             focus: Focus::Sessions,
             trace_cursor: 0,
             agent_cursor: 0,
+            trace_filter: String::new(),
             thread: None,
             copy_notice: None,
             pending_open: None,
@@ -321,16 +327,52 @@ impl App {
         self.agent_cursor = 0;
     }
 
-    /// The tools the Activity pane lists, newest first.
-    pub fn visible_trace(&self) -> &[Trace] {
+    /// Every trace of the session, oldest first.
+    pub fn all_trace(&self) -> &[Trace] {
         self.selected_session()
             .map(|session| session.detail.activity.trace.as_slice())
             .unwrap_or(&[])
     }
 
+    /// The traces the filter keeps, newest first.
+    pub fn visible_trace(&self) -> Vec<&Trace> {
+        let filter = Filter::parse(&self.trace_filter);
+        self.all_trace()
+            .iter()
+            .rev()
+            .filter(|trace| filter.matches(trace))
+            .collect()
+    }
+
     pub fn selected_trace(&self) -> Option<&Trace> {
-        let tools = self.visible_trace();
-        tools.get(tools.len().checked_sub(self.trace_cursor + 1)?)
+        self.visible_trace().get(self.trace_cursor).copied()
+    }
+
+    /// Show Activity and start typing.
+    pub fn start_filter(&mut self) {
+        self.tab = Tab::Activity;
+        self.focus = Focus::Filter;
+    }
+
+    pub fn filter_push(&mut self, letter: char) {
+        self.trace_filter.push(letter);
+        self.trace_cursor = 0;
+    }
+
+    pub fn filter_pop(&mut self) {
+        self.trace_filter.pop();
+        self.trace_cursor = 0;
+    }
+
+    /// Keep the query and browse.
+    pub fn keep_filter(&mut self) {
+        self.focus = Focus::Pane;
+    }
+
+    pub fn clear_filter(&mut self) {
+        self.trace_filter.clear();
+        self.trace_cursor = 0;
+        self.focus = Focus::Pane;
     }
 
     /// Down the list is back in time, because the newest call is at the top.

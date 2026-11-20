@@ -96,7 +96,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
 /// Preview height: fits the text, at most a third.
 fn preview_rows(app: &App, body: Rect) -> u16 {
-    if app.focus != Focus::Pane || app.tab != crate::app::Tab::Activity {
+    let browsing = matches!(app.focus, Focus::Pane | Focus::Filter);
+    if !browsing || app.tab != crate::app::Tab::Activity {
         return 0;
     }
     let wanted = activity::preview_height(app, body.width);
@@ -182,6 +183,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Focus::Sessions => &[
             ("j/k", "move"),
             ("enter", "focus pane"),
+            ("/", "filter"),
             ("o/O", "log/digest"),
             ("tab", "pane"),
             ("1-5", "jump"),
@@ -192,12 +194,19 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Focus::Pane => &[
             ("↑/↓", "scroll"),
             ("enter", "open"),
+            ("/", "filter"),
             ("esc", "sessions"),
             ("tab", "pane"),
             ("1-5", "jump"),
             ("q", "quit"),
         ],
         Focus::Trace => &[("y", "copy"), ("esc", "close")],
+        Focus::Filter => &[
+            ("enter", "keep"),
+            ("esc", "clear"),
+            ("↑/↓", "move"),
+            ("ctrl-u", "erase"),
+        ],
         Focus::Thread => &[
             ("j/k", "scroll"),
             ("space/b", "page"),
@@ -234,6 +243,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         label_value("k / ↑", "previous session"),
         label_value("enter", "focus the pane, then open a call or agent"),
         label_value("esc", "back to the session list"),
+        label_value("/", "filter Activity: type:bash, free text"),
         label_value("tab / l", "next pane"),
         label_value("shift-tab", "previous pane"),
         label_value("1 - 5", "Detail / Agents / Prompt / Usage / Activity"),
