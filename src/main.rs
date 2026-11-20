@@ -102,6 +102,26 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         return;
     }
 
+    // Typed keys go to the query.
+    if app.focus == Focus::Filter {
+        match code {
+            KeyCode::Enter => app.keep_filter(),
+            KeyCode::Esc => app.clear_filter(),
+            KeyCode::Backspace => app.filter_pop(),
+            KeyCode::Down => app.select_next_trace(),
+            KeyCode::Up => app.select_previous_trace(),
+            KeyCode::Char('u') if modifiers.contains(KeyModifiers::CONTROL) => {
+                app.trace_filter.clear();
+                app.trace_cursor = 0;
+            }
+            KeyCode::Char(letter) if !modifiers.contains(KeyModifiers::CONTROL) => {
+                app.filter_push(letter)
+            }
+            _ => {}
+        }
+        return;
+    }
+
     if app.focus == Focus::Thread {
         match code {
             KeyCode::Char('j') | KeyCode::Down => app.scroll_thread(1),
@@ -121,6 +141,10 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('q') => app.should_quit = true,
         // `esc` leaves the pane before it leaves the app.
         KeyCode::Esc => match app.focus {
+            // A kept filter clears before leaving.
+            Focus::Pane if app.tab == Tab::Activity && !app.trace_filter.is_empty() => {
+                app.clear_filter()
+            }
             Focus::Pane => app.focus_sessions(),
             _ => app.should_quit = true,
         },
@@ -148,6 +172,7 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('s') => app.cycle_sort(),
         KeyCode::Char('r') => app.refresh(),
         KeyCode::Char('?') => app.show_help = true,
+        KeyCode::Char('/') => app.start_filter(),
         _ => {}
     }
 }
@@ -303,6 +328,7 @@ KEYS:
     j k        move between sessions
     enter      focus the pane, then open a tool call or agent
     esc        back to the session list
+    /          filter Activity: type:bash, free text
     y          copy an open tool call
     g G        top or end of an open agent thread
     o          open the raw log in $EDITOR

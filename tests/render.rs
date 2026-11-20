@@ -153,7 +153,7 @@ fn renders_every_pane_at_every_size() {
             app.tab = tab;
             // Focus decides what the pane draws, so each state is its own size
             // sweep. The open tool call is a popup sized off the terminal.
-            for focus in [Focus::Sessions, Focus::Pane, Focus::Trace] {
+            for focus in [Focus::Sessions, Focus::Pane, Focus::Trace, Focus::Filter] {
                 app.focus = focus;
                 for (width, height) in SIZES {
                     render(&app, width, height);
@@ -645,4 +645,51 @@ fn renders_an_open_thread_at_every_size() {
         render(&app, width, height);
     }
     let _ = std::fs::remove_file(&log);
+}
+
+/// The filter keeps matching rows only.
+#[test]
+fn the_filter_narrows_the_trace() {
+    let mut session = busy_session(3);
+    session
+        .detail
+        .activity
+        .trace
+        .push(Trace::text(TraceKind::Reply, "All green now"));
+    let mut app = app_with(vec![session]);
+
+    app.start_filter();
+    assert_eq!(app.tab, Tab::Activity);
+    assert_eq!(app.focus, Focus::Filter);
+    for letter in "type:reply".chars() {
+        app.filter_push(letter);
+    }
+    assert_eq!(app.visible_trace().len(), 1);
+    let screen = render(&app, 120, 30);
+    assert!(screen.contains("All green now"), "reply missing:\n{screen}");
+    assert!(!screen.contains("step 1"), "tool row kept:\n{screen}");
+    assert!(screen.contains("/type:reply"), "query missing:\n{screen}");
+
+    app.clear_filter();
+    for letter in "step 2".chars() {
+        app.filter_push(letter);
+    }
+    app.keep_filter();
+    assert_eq!(app.focus, Focus::Pane);
+    assert_eq!(app.selected_trace().map(|t| t.summary.as_str()), Some("step 2"));
+
+    app.clear_filter();
+    assert_eq!(app.visible_trace().len(), 4);
+}
+
+#[test]
+fn a_filter_with_no_match_says_so() {
+    let mut app = app_with(vec![busy_session(3)]);
+    app.start_filter();
+    for letter in "nothing-like-this".chars() {
+        app.filter_push(letter);
+    }
+    assert!(app.selected_trace().is_none());
+    let screen = render(&app, 120, 30);
+    assert!(screen.contains("No trace matches"), "notice missing:\n{screen}");
 }

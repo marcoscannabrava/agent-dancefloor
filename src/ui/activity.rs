@@ -16,6 +16,7 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Focus};
+use crate::filter::type_names;
 use crate::model::{duration_short, one_line, Activity, Session, Trace, TraceKind};
 use crate::ui::{label_value, ACCENT, LABEL, SELECTED_BG};
 
@@ -57,7 +58,7 @@ pub fn draw(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
 
     let width = body.width as usize;
     let height = body.height as usize;
-    let rows = build_rows(session, width);
+    let rows = build_rows(app, session, width);
 
     // The cursor rides the middle of the pane, so the same key moves the same
     // distance whether the list is at its start, its end, or anywhere between.
@@ -90,21 +91,34 @@ pub fn draw(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
 }
 
 /// Where the cursor is in the list, or how long the list is when nothing is
-/// browsing it yet.
+/// browsing it yet. The filter query follows.
 fn status_line(app: &App, activity: &Activity) -> Line<'static> {
     let total = activity.trace.len();
+    let shown = app.visible_trace().len();
+    let filtered = !app.trace_filter.is_empty();
+    let count = match (app.focus == Focus::Sessions, filtered) {
+        (true, false) => format!("  {total}"),
+        (true, true) => format!("  {shown} of {total}"),
+        (false, _) if shown == 0 => format!("  0 of {total}"),
+        (false, false) => format!("  {} of {total}", app.trace_cursor + 1),
+        (false, true) => format!("  {} of {shown} ({total})", app.trace_cursor + 1),
+    };
     let mut spans = vec![
         Span::styled("trace", Style::new().fg(ACCENT).bold()),
-        Span::styled(
-            if app.focus == Focus::Sessions {
-                format!("  {total}")
-            } else {
-                format!("  {} of {total}", app.trace_cursor + 1)
-            },
-            Style::new().fg(LABEL),
-        ),
+        Span::styled(count, Style::new().fg(LABEL)),
     ];
-    if app.focus == Focus::Sessions {
+    if app.focus == Focus::Filter {
+        spans.push(Span::styled(
+            format!("  /{}", app.trace_filter),
+            Style::new().fg(Color::Yellow),
+        ));
+        spans.push(Span::styled("▏", Style::new().fg(Color::Yellow)));
+    } else if filtered {
+        spans.push(Span::styled(
+            format!("  /{}", app.trace_filter),
+            Style::new().fg(Color::Yellow),
+        ));
+    } else if app.focus == Focus::Sessions {
         spans.push(Span::styled(
             "  enter to browse",
             Style::new().fg(Color::Gray),
@@ -113,14 +127,44 @@ fn status_line(app: &App, activity: &Activity) -> Line<'static> {
     Line::from(spans)
 }
 
-fn build_rows(session: &Session, width: usize) -> Vec<Row> {
+fn build_rows(app: &App, session: &Session, width: usize) -> Vec<Row> {
     let activity = &session.detail.activity;
     let room = width.saturating_sub(ROW_INDENT);
 
+    // Filtering hides the header rows.
+    if app.focus == Focus::Filter || !app.trace_filter.is_empty() {
+        let mut rows = type_rows(app, width);
+        rows.extend(trace_rows(&app.visible_trace(), room));
+        return rows;
+    }
     let mut rows = recap_rows(activity, width);
     rows.extend(turn_rows(activity));
     rows.extend(file_rows(session, width));
-    rows.extend(trace_rows(activity, room));
+    rows.extend(trace_rows(&app.visible_trace(), room));
+    rows
+}
+
+/// While typing, list the types to use.
+fn type_rows(app: &App, width: usize) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if app.focus == Focus::Filter {
+        let names = type_names(app.all_trace()).join(" ");
+        for text in wrap(&format!("type: {names}"), width) {
+            rows.push(Row::plain(Line::from(Span::styled(
+                text,
+                Style::new().fg(LABEL),
+            ))));
+        }
+    }
+    if app.visible_trace().is_empty() {
+        rows.push(Row::plain(Line::from(Span::styled(
+            "No trace matches the filter.",
+            Style::new().fg(LABEL),
+        ))));
+    }
+    if !rows.is_empty() {
+        rows.push(Row::plain(Line::raw("")));
+    }
     rows
 }
 
@@ -182,11 +226,9 @@ fn file_rows(session: &Session, width: usize) -> Vec<Row> {
 
 /// The list itself carries no heading: the pinned status row above the pane
 /// names it, and repeating that would cost a row of the list.
-fn trace_rows(activity: &Activity, room: usize) -> Vec<Row> {
-    activity
-        .trace
+fn trace_rows(trace: &[&Trace], room: usize) -> Vec<Row> {
+    trace
         .iter()
-        .rev()
         .enumerate()
         .map(|(index, call)| Row {
             line: trace_line(call, room),

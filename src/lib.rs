@@ -7,6 +7,7 @@ pub mod config;
 pub mod digest;
 pub mod discovery;
 pub mod editor;
+pub mod filter;
 pub mod model;
 pub mod process;
 pub mod providers;
