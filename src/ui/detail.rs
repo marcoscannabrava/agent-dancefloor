@@ -12,8 +12,9 @@ use crate::ui::activity::{clip, highlight};
 use crate::ui::{bar, context_color, label_value, status_color, ACCENT, LABEL};
 
 pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
+    let pane_focused = !matches!(app.focus, Focus::Sessions | Focus::SessionFilter);
     let block = Block::bordered()
-        .border_style(Style::new().fg(crate::ui::border_color(app.focus != Focus::Sessions)));
+        .border_style(Style::new().fg(crate::ui::border_color(pane_focused)));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -186,17 +187,20 @@ fn location_lines(session: &Session) -> Vec<Line<'static>> {
 /// How long it has run, and what it costs to run.
 fn runtime_lines(session: &Session) -> Vec<Line<'static>> {
     let detail = &session.detail;
-    let mut lines = vec![
-        Line::raw(""),
-        label_value("uptime", duration_short(session.uptime_secs(App::now_ms()))),
-        label_value(
-            "last write",
-            detail
-                .transcript_age_secs
-                .map(|s| format!("{} ago", duration_short(s)))
-                .unwrap_or_else(|| "—".into()),
-        ),
-    ];
+    let mut lines = vec![Line::raw("")];
+    if session.status != Status::Closed {
+        lines.push(label_value(
+            "uptime",
+            duration_short(session.uptime_secs(App::now_ms())),
+        ));
+    }
+    lines.push(label_value(
+        "last write",
+        detail
+            .transcript_age_secs
+            .map(|s| format!("{} ago", duration_short(s)))
+            .unwrap_or_else(|| "—".into()),
+    ));
 
     if let Some(proc) = &session.proc {
         lines.push(label_value(
@@ -209,13 +213,15 @@ fn runtime_lines(session: &Session) -> Vec<Line<'static>> {
             ),
         ));
     }
-    lines.push(label_value(
-        "client",
-        format!(
-            "v{} · {} · {}",
-            session.version, session.kind, session.entrypoint
-        ),
-    ));
+    if !session.version.is_empty() || !session.kind.is_empty() || !session.entrypoint.is_empty() {
+        lines.push(label_value(
+            "client",
+            format!(
+                "v{} · {} · {}",
+                session.version, session.kind, session.entrypoint
+            ),
+        ));
+    }
     lines.push(label_value(
         "agents",
         format!("{} spawned", detail.subagents.len()),

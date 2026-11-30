@@ -62,7 +62,7 @@ pub fn draw(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
 
     // The cursor rides the middle of the pane, so the same key moves the same
     // distance whether the list is at its start, its end, or anywhere between.
-    let focused = app.focus != Focus::Sessions;
+    let focused = !matches!(app.focus, Focus::Sessions | Focus::SessionFilter);
     let anchor = focused
         .then(|| {
             rows.iter()
@@ -96,7 +96,8 @@ fn status_line(app: &App, activity: &Activity) -> Line<'static> {
     let total = activity.trace.len();
     let shown = app.visible_trace().len();
     let filtered = !app.trace_filter.is_empty();
-    let count = match (app.focus == Focus::Sessions, filtered) {
+    let in_list = matches!(app.focus, Focus::Sessions | Focus::SessionFilter);
+    let count = match (in_list, filtered) {
         (true, false) => format!("  {total}"),
         (true, true) => format!("  {shown} of {total}"),
         (false, _) if shown == 0 => format!("  0 of {total}"),
@@ -118,7 +119,7 @@ fn status_line(app: &App, activity: &Activity) -> Line<'static> {
             format!("  /{}", app.trace_filter),
             Style::new().fg(Color::Yellow),
         ));
-    } else if app.focus == Focus::Sessions {
+    } else if in_list {
         spans.push(Span::styled(
             "  enter to browse",
             Style::new().fg(Color::Gray),

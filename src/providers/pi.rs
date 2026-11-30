@@ -93,7 +93,7 @@ pub fn discover(sessions_dir: &Path, processes: &ProcessSnapshot) -> Result<Vec<
     Ok(out)
 }
 
-fn session_files(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn session_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     fn walk(p: &Path, o: &mut Vec<PathBuf>) {
         if o.len() >= SESSIONS_MAX * 4 {

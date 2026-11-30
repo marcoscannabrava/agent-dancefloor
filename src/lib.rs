@@ -9,6 +9,7 @@ pub mod discovery;
 pub mod editor;
 pub mod explorer;
 pub mod filter;
+pub mod history;
 pub mod model;
 pub mod process;
 pub mod providers;

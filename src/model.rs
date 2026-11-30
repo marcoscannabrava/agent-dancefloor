@@ -91,6 +91,7 @@ pub enum Status {
     Busy,
     Idle,
     Other,
+    Closed,
 }
 
 impl Status {
@@ -99,6 +100,7 @@ impl Status {
             "waiting" => Status::Waiting,
             "busy" => Status::Busy,
             "idle" => Status::Idle,
+            "closed" => Status::Closed,
             _ => Status::Other,
         }
     }
@@ -111,6 +113,7 @@ impl Status {
             Status::Busy => "●",
             Status::Idle => "○",
             Status::Other => "·",
+            Status::Closed => "◌",
         }
     }
 
@@ -120,6 +123,7 @@ impl Status {
             Status::Busy => "busy",
             Status::Idle => "idle",
             Status::Other => "?",
+            Status::Closed => "closed",
         }
     }
 

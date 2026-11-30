@@ -126,7 +126,7 @@ pub fn discover(home: &Path, processes: &ProcessSnapshot) -> Result<Vec<Session>
 
 /// Thread names from `session_index.jsonl`. Codex appends a line on each
 /// rename, so the newest line for an id wins.
-fn thread_names(home: &Path) -> HashMap<String, String> {
+pub(crate) fn thread_names(home: &Path) -> HashMap<String, String> {
     let Ok(text) = std::fs::read_to_string(home.join("session_index.jsonl")) else {
         return HashMap::new();
     };
@@ -259,7 +259,7 @@ fn rollout_identity(path: &Path) -> Option<RolloutIdentity> {
     })
 }
 
-fn is_primary_thread(payload: &Value) -> bool {
+pub(crate) fn is_primary_thread(payload: &Value) -> bool {
     let thread_source = payload.get("thread_source").and_then(Value::as_str);
     let source_is_subagent = payload
         .get("source")

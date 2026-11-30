@@ -134,6 +134,27 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         return;
     }
 
+    // Typed keys go to the Past Sessions query.
+    if app.focus == Focus::SessionFilter {
+        match code {
+            KeyCode::Enter => app.keep_history_filter(),
+            KeyCode::Esc => app.exit_history_mode(),
+            KeyCode::Backspace => app.history_pop(),
+            KeyCode::Down => app.select_next(),
+            KeyCode::Up => app.select_previous(),
+            KeyCode::Char('n') if modifiers.contains(KeyModifiers::CONTROL) => app.select_next(),
+            KeyCode::Char('p') if modifiers.contains(KeyModifiers::CONTROL) => app.select_previous(),
+            KeyCode::Char('u') if modifiers.contains(KeyModifiers::CONTROL) => {
+                app.history_clear_query();
+            }
+            KeyCode::Char(letter) if !modifiers.contains(KeyModifiers::CONTROL) => {
+                app.history_push(letter)
+            }
+            _ => {}
+        }
+        return;
+    }
+
     if app.focus == Focus::Thread {
         match code {
             KeyCode::Char('j') | KeyCode::Down => app.scroll_thread(1),
@@ -152,13 +173,14 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
 
     match code {
         KeyCode::Char('q') => app.should_quit = true,
-        // `esc` leaves the pane before it leaves the app.
+        // `esc` leaves the pane, then Past Sessions mode, before it leaves the app.
         KeyCode::Esc => match app.focus {
             // A kept filter clears before leaving.
             Focus::Pane if app.tab == Tab::Activity && !app.trace_filter.is_empty() => {
                 app.clear_filter()
             }
             Focus::Pane => app.focus_sessions(),
+            Focus::Sessions if app.history_mode => app.exit_history_mode(),
             _ => app.should_quit = true,
         },
         KeyCode::Enter => match app.focus {
@@ -184,9 +206,14 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('O') => app.open_explorer(),
         KeyCode::Char('S') => app.start_summary(),
         KeyCode::Char('s') => app.cycle_sort(),
-        KeyCode::Char('r') => app.refresh(),
+        KeyCode::Char('r') => {
+            app.refresh();
+            if app.history_mode {
+                app.refresh_history();
+            }
+        }
         KeyCode::Char('?') => app.show_help = true,
-        KeyCode::Char('/') => app.start_filter(),
+        KeyCode::Char('/') => app.start_search(),
         _ => {}
     }
 }
@@ -377,7 +404,7 @@ KEYS:
     j k        move between sessions
     enter      focus the pane, then open a tool call or agent
     esc        back to the session list
-    /          filter Activity: type:bash, free text
+    /          filter old sessions (or Activity when focused on Activity)
     y          copy an open tool call
     g G        top or end of an open agent thread
     o          open the raw log in $EDITOR

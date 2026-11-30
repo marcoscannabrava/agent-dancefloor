@@ -47,7 +47,7 @@ pub fn status_color(status: crate::model::Status) -> Color {
         crate::model::Status::Waiting => Color::Yellow,
         crate::model::Status::Busy => Color::Green,
         crate::model::Status::Idle => Color::Blue,
-        crate::model::Status::Other => Color::DarkGray,
+        crate::model::Status::Other | crate::model::Status::Closed => Color::DarkGray,
     }
 }
 
@@ -115,7 +115,13 @@ fn split_body(app: &App, body: Rect) -> [Rect; 2] {
         return Layout::horizontal([Constraint::Percentage(38), Constraint::Min(0)]).areas(body);
     }
     // The empty hint needs four rows.
-    let rows_needed = if app.sessions.is_empty() { 4 } else { app.sessions.len() };
+    let rows_needed = if app.history_mode {
+        app.visible_history().len().max(2) + 1
+    } else if app.sessions.is_empty() {
+        4
+    } else {
+        app.sessions.len()
+    };
     let wanted = rows_needed as u16 + 2;
     let rows = wanted.min(body.height * 2 / 5).max(3.min(body.height));
     Layout::vertical([Constraint::Length(rows), Constraint::Min(0)]).areas(body)
@@ -207,10 +213,20 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     // The keys change with the focus, so the footer says what the arrows do
     // right now rather than what they do most of the time.
     let keys: &[(&str, &str)] = match app.focus {
-        Focus::Sessions => &[
+        Focus::Sessions if app.history_mode => &[
             ("j/k", "move"),
             ("enter", "focus pane"),
             ("/", "filter"),
+            ("o", "log"),
+            ("O", "explorer"),
+            ("S", "summary"),
+            ("esc", "live"),
+            ("q", "quit"),
+        ],
+        Focus::Sessions => &[
+            ("j/k", "move"),
+            ("enter", "focus pane"),
+            ("/", "old sessions"),
             ("o", "log"),
             ("O", "explorer"),
             ("S", "summary"),
@@ -219,10 +235,19 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("s", "sort"),
             ("q", "quit"),
         ],
-        Focus::Pane => &[
+        Focus::Pane if app.tab == crate::app::Tab::Activity => &[
             ("↑/↓", "scroll"),
             ("enter", "open"),
             ("/", "filter"),
+            ("esc", "sessions"),
+            ("tab", "pane"),
+            ("1-5", "jump"),
+            ("q", "quit"),
+        ],
+        Focus::Pane => &[
+            ("↑/↓", "scroll"),
+            ("enter", "open"),
+            ("/", "old sessions"),
             ("esc", "sessions"),
             ("tab", "pane"),
             ("1-5", "jump"),
@@ -232,6 +257,12 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Focus::Filter => &[
             ("enter", "keep"),
             ("esc", "clear"),
+            ("↑/↓", "move"),
+            ("ctrl-u", "erase"),
+        ],
+        Focus::SessionFilter => &[
+            ("enter", "browse"),
+            ("esc", "live"),
             ("↑/↓", "move"),
             ("ctrl-u", "erase"),
         ],
@@ -278,7 +309,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             Style::new().fg(Color::Yellow),
         ));
     }
-    if app.sessions.is_empty() {
+    if app.sessions.is_empty() && !app.history_mode {
         spans.push(Span::styled(
             "   no live sessions",
             Style::new().fg(Color::Yellow),
@@ -295,7 +326,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         label_value("k / ↑", "previous session"),
         label_value("enter", "focus the pane, then open a call or agent"),
         label_value("esc", "back to the session list"),
-        label_value("/", "filter Activity: type:bash or words"),
+        label_value("/", "filter old sessions (or Activity in Activity)"),
         label_value("tab / l", "next pane"),
         label_value("shift-tab", "previous pane"),
         label_value("1 - 5", "Detail / Agents / Prompt / Usage / Activity"),

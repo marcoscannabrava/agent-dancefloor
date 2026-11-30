@@ -797,3 +797,114 @@ fn explorer_without_a_log_says_so() {
     assert!(app.pending_browser.is_none());
     assert_eq!(app.notice.as_deref(), Some("no log for this session"));
 }
+
+#[test]
+fn history_mode_renders_at_every_size() {
+    let sample = dancefloor::history::ClosedSession {
+        client: ClientKind::Claude,
+        session_id: "closed-1".into(),
+        title: "Refactor auth middleware".into(),
+        cwd: PathBuf::from("/work/app"),
+        transcript: PathBuf::from("/nonexistent/closed-1.jsonl"),
+        modified_at: Some(std::time::SystemTime::now()),
+        prompt: Some("refactor auth".into()),
+    };
+
+    for (history, query) in [
+        (Vec::new(), ""),
+        (vec![sample.clone()], ""),
+        (vec![sample.clone()], "auth"),
+        (vec![sample], "nomatch"),
+    ] {
+        let mut app = app_with(Vec::new());
+        app.history_mode = true;
+        app.history = history;
+        app.history_filter = query.into();
+        for tab in Tab::ALL {
+            app.tab = tab;
+            for focus in [Focus::SessionFilter, Focus::Sessions, Focus::Pane] {
+                app.focus = focus;
+                for (width, height) in SIZES {
+                    render(&app, width, height);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn slash_is_context_sensitive_between_activity_and_old_sessions() {
+    let mut app = app_with(vec![populated_session()]);
+    // From Sessions -> Past Sessions mode.
+    app.focus = Focus::Sessions;
+    app.tab = Tab::Activity;
+    app.start_search();
+    assert!(app.history_mode);
+    assert_eq!(app.focus, Focus::SessionFilter);
+
+    // Esc exits back to live sessions.
+    app.exit_history_mode();
+    assert!(!app.history_mode);
+    assert_eq!(app.focus, Focus::Sessions);
+
+    // From non-Activity Pane -> Past Sessions mode.
+    app.focus = Focus::Pane;
+    app.tab = Tab::Detail;
+    app.start_search();
+    assert!(app.history_mode);
+    assert_eq!(app.focus, Focus::SessionFilter);
+    app.exit_history_mode();
+
+    // From Activity Pane -> Activity trace filter.
+    app.focus = Focus::Pane;
+    app.tab = Tab::Activity;
+    app.start_search();
+    assert!(!app.history_mode);
+    assert_eq!(app.focus, Focus::Filter);
+}
+
+#[test]
+fn closed_session_previews_and_opens_explorer() {
+    let root = std::env::temp_dir().join(format!(
+        "dancefloor-closed-explorer-{}",
+        std::process::id()
+    ));
+    let proj = root.join("projects/myrepo");
+    std::fs::create_dir_all(&proj).expect("dir");
+    let log = proj.join("old-sess.jsonl");
+    std::fs::write(
+        &log,
+        r#"{"type":"user","cwd":"/work/myrepo","message":{"content":"audit the closed session"}}
+{"type":"custom-title","customTitle":"Closed Audit"}
+"#,
+    )
+    .expect("write log");
+
+    let mut app = App::new(root.clone(), Duration::from_secs(2), Limits::default());
+    app.provider_homes.codex = root.join("no-codex");
+    app.provider_homes.pi_sessions = root.join("no-pi");
+
+    app.start_search();
+    assert!(app.history_mode);
+    assert_eq!(app.focus, Focus::SessionFilter);
+    assert_eq!(app.visible_history().len(), 1);
+
+    app.history_push('a');
+    app.history_push('u');
+    app.keep_history_filter();
+    assert_eq!(app.focus, Focus::Sessions);
+
+    let screen = render(&app, 120, 30);
+    assert!(screen.contains("Past sessions"), "title missing:\n{screen}");
+    assert!(screen.contains("Closed Audit"), "session missing:\n{screen}");
+
+    app.open_explorer();
+    let page = app.pending_browser.take().expect("explorer page queued");
+    let html = std::fs::read_to_string(&page).expect("read page");
+    assert!(
+        html.contains("audit the closed session"),
+        "closed prompt missing from explorer html"
+    );
+
+    std::fs::remove_dir_all(&root).ok();
+}

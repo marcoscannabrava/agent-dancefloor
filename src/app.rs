@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::digest::Step;
+use crate::history::{self, ClosedSession};
 use crate::model::{ClientKind, Limits, Session, SessionKey, Subagent, Trace};
 use crate::filter::Filter;
 use crate::{clipboard, digest, explorer, process, providers, settings, subagents, summary, transcript};
@@ -57,6 +58,8 @@ pub enum Focus {
     Thread,
     /// Typing the Activity filter. `enter` keeps it.
     Filter,
+    /// Typing the Past Sessions filter in the Sessions pane. `enter` keeps it.
+    SessionFilter,
 }
 
 /// One subagent's conversation, open on screen.
@@ -131,6 +134,16 @@ pub struct App {
     pub agent_cursor: usize,
     /// The Activity filter query, as typed.
     pub trace_filter: String,
+    /// When true, the Sessions pane shows closed sessions instead of live ones.
+    pub history_mode: bool,
+    /// Closed sessions discovered on disk, newest first.
+    pub history: Vec<ClosedSession>,
+    /// The Past Sessions filter query, as typed.
+    pub history_filter: String,
+    /// Which filtered closed session is selected.
+    pub history_cursor: usize,
+    /// Lazily hydrated `Session` for the currently selected closed session.
+    hydrated_history: Option<(SessionKey, Session)>,
     pub thread: Option<Thread>,
     /// What the last copy did. Shown in the open tool, cleared when it closes.
     pub copy_notice: Option<String>,
@@ -169,6 +182,11 @@ impl App {
             trace_cursor: 0,
             agent_cursor: 0,
             trace_filter: String::new(),
+            history_mode: false,
+            history: Vec::new(),
+            history_filter: String::new(),
+            history_cursor: 0,
+            hydrated_history: None,
             thread: None,
             copy_notice: None,
             pending_open: None,
@@ -194,6 +212,9 @@ impl App {
     }
 
     pub fn selected_session(&self) -> Option<&Session> {
+        if self.history_mode {
+            return self.hydrated_history.as_ref().map(|(_, s)| s);
+        }
         self.sessions.get(self.selected)
     }
 
@@ -202,7 +223,7 @@ impl App {
     pub fn refresh(&mut self) {
         self.last_refresh = Instant::now();
         self.reload_thread();
-        let anchor = self.selected_session().map(Session::key);
+        let anchor = self.sessions.get(self.selected).map(Session::key);
         let snapshot = process::snapshot();
 
         let mut sessions = match providers::claude::discover(&self.claude_home, &snapshot) {
@@ -320,6 +341,17 @@ impl App {
     }
 
     pub fn select_next(&mut self) {
+        if self.history_mode {
+            let len = self.visible_history().len();
+            if len == 0 {
+                return;
+            }
+            self.history_cursor = (self.history_cursor + 1) % len;
+            self.trace_cursor = 0;
+            self.agent_cursor = 0;
+            self.hydrate_selected_history();
+            return;
+        }
         if self.sessions.is_empty() {
             return;
         }
@@ -329,6 +361,21 @@ impl App {
     }
 
     pub fn select_previous(&mut self) {
+        if self.history_mode {
+            let len = self.visible_history().len();
+            if len == 0 {
+                return;
+            }
+            self.history_cursor = if self.history_cursor == 0 {
+                len - 1
+            } else {
+                self.history_cursor - 1
+            };
+            self.trace_cursor = 0;
+            self.agent_cursor = 0;
+            self.hydrate_selected_history();
+            return;
+        }
         if self.sessions.is_empty() {
             return;
         }
@@ -339,6 +386,116 @@ impl App {
         };
         self.trace_cursor = 0;
         self.agent_cursor = 0;
+    }
+
+    /// Context-sensitive `/`: filter Activity when focused on the Activity pane,
+    /// otherwise filter old (closed) sessions in-place in the Sessions pane.
+    pub fn start_search(&mut self) {
+        if self.focus == Focus::Pane && self.tab == Tab::Activity {
+            self.start_filter();
+        } else {
+            self.start_history_filter();
+        }
+    }
+
+    /// Closed sessions matching the current history filter, newest first.
+    pub fn visible_history(&self) -> Vec<&ClosedSession> {
+        self.history
+            .iter()
+            .filter(|s| s.matches(&self.history_filter))
+            .collect()
+    }
+
+    pub fn selected_history(&self) -> Option<&ClosedSession> {
+        self.visible_history().get(self.history_cursor).copied()
+    }
+
+    /// Refresh the closed-session index from disk, preserving selection when possible.
+    pub fn refresh_history(&mut self) {
+        let anchor = self.selected_history().map(ClosedSession::key);
+        let live: HashSet<SessionKey> = self.sessions.iter().map(Session::key).collect();
+        self.history = history::scan(&self.provider_homes, &live);
+        let visible_len = self.visible_history().len();
+        self.history_cursor = anchor
+            .and_then(|key| self.visible_history().iter().position(|s| s.key() == key))
+            .unwrap_or(self.history_cursor)
+            .min(visible_len.saturating_sub(1));
+        self.hydrated_history = None;
+        self.hydrate_selected_history();
+    }
+
+    /// Switch the Sessions pane to Past Sessions and start typing a filter.
+    pub fn start_history_filter(&mut self) {
+        if !self.history_mode {
+            self.history_mode = true;
+            self.history_filter.clear();
+            self.history_cursor = 0;
+            self.trace_cursor = 0;
+            self.agent_cursor = 0;
+            self.refresh_history();
+        } else {
+            self.hydrate_selected_history();
+        }
+        self.focus = Focus::SessionFilter;
+    }
+
+    pub fn history_push(&mut self, letter: char) {
+        self.history_filter.push(letter);
+        self.history_cursor = 0;
+        self.trace_cursor = 0;
+        self.agent_cursor = 0;
+        self.hydrate_selected_history();
+    }
+
+    pub fn history_pop(&mut self) {
+        self.history_filter.pop();
+        self.history_cursor = 0;
+        self.trace_cursor = 0;
+        self.agent_cursor = 0;
+        self.hydrate_selected_history();
+    }
+
+    pub fn history_clear_query(&mut self) {
+        self.history_filter.clear();
+        self.history_cursor = 0;
+        self.trace_cursor = 0;
+        self.agent_cursor = 0;
+        self.hydrate_selected_history();
+    }
+
+    /// Keep the Past Sessions filter and return to normal browsing in the Sessions pane.
+    pub fn keep_history_filter(&mut self) {
+        self.focus = Focus::Sessions;
+        self.hydrate_selected_history();
+    }
+
+    /// Leave Past Sessions mode and return to live sessions.
+    pub fn exit_history_mode(&mut self) {
+        self.history_mode = false;
+        self.history_filter.clear();
+        self.history_cursor = 0;
+        self.hydrated_history = None;
+        self.trace_cursor = 0;
+        self.agent_cursor = 0;
+        self.focus = Focus::Sessions;
+    }
+
+    /// Lazily hydrate full `Detail` for the currently selected closed session.
+    pub fn hydrate_selected_history(&mut self) {
+        let Some(selected) = self.selected_history().cloned() else {
+            self.hydrated_history = None;
+            return;
+        };
+        let key = selected.key();
+        if self
+            .hydrated_history
+            .as_ref()
+            .is_some_and(|(cached_key, _)| *cached_key == key)
+        {
+            return;
+        }
+        let session = selected.hydrate(&self.provider_homes);
+        self.hydrated_history = Some((key, session));
     }
 
     /// Every trace of the session, oldest first.
