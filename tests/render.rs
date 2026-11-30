@@ -756,3 +756,44 @@ fn an_empty_filter_explains_the_syntax() {
     assert!(screen.contains("type:bash"), "guide missing:\n{screen}");
     assert!(screen.contains("traces with these words"), "guide missing:\n{screen}");
 }
+
+#[test]
+fn explorer_opens_from_the_session_list_and_from_a_thread() {
+    let dir = std::env::temp_dir().join(format!("dancefloor-explorer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let log = dir.join("main.jsonl");
+    std::fs::write(
+        &log,
+        r#"{"type":"user","message":{"content":"ship the explorer"}}"#,
+    )
+    .expect("write log");
+
+    let mut session = populated_session();
+    session.detail.transcript = Some(log.clone());
+    session.detail.subagents = vec![agent(0, Some(log.clone()))];
+    let mut app = app_with(vec![session]);
+
+    app.open_explorer();
+    let page = app.pending_browser.take().expect("page queued");
+    let html = std::fs::read_to_string(&page).expect("read page");
+    assert!(html.contains("ship the explorer"), "prompt missing from page");
+
+    // From an open thread, too.
+    app.tab = Tab::Agents;
+    app.focus_pane();
+    app.open_selected();
+    assert_eq!(app.focus, Focus::Thread);
+    app.open_explorer();
+    assert!(app.pending_browser.is_some(), "no page from the thread");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn explorer_without_a_log_says_so() {
+    let mut session = populated_session();
+    session.detail.transcript = None;
+    let mut app = app_with(vec![session]);
+    app.open_explorer();
+    assert!(app.pending_browser.is_none());
+    assert_eq!(app.notice.as_deref(), Some("no log for this session"));
+}

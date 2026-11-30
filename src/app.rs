@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::digest::Step;
 use crate::model::{ClientKind, Limits, Session, SessionKey, Subagent, Trace};
 use crate::filter::Filter;
-use crate::{clipboard, digest, process, providers, settings, subagents, transcript};
+use crate::{clipboard, digest, explorer, process, providers, settings, subagents, summary, transcript};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -80,6 +80,14 @@ impl Thread {
     }
 }
 
+/// An AI summary that runs in the background.
+pub struct SummaryJob {
+    pub name: String,
+    client: ClientKind,
+    log: PathBuf,
+    done: std::sync::mpsc::Receiver<Result<(), String>>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sort {
     Status,
@@ -128,6 +136,10 @@ pub struct App {
     pub copy_notice: Option<String>,
     /// A file to open in the editor.
     pub pending_open: Option<PathBuf>,
+    /// A page to open in the browser.
+    pub pending_browser: Option<PathBuf>,
+    /// The AI summary that is running.
+    pub summary_job: Option<SummaryJob>,
     /// Footer message; the next key clears it.
     pub notice: Option<String>,
     pub limits: Limits,
@@ -160,6 +172,8 @@ impl App {
             thread: None,
             copy_notice: None,
             pending_open: None,
+            pending_browser: None,
+            summary_job: None,
             notice: None,
             limits,
             interval,
@@ -579,15 +593,84 @@ impl App {
         }
     }
 
-    /// Write the digest, then queue it.
-    pub fn open_digest(&mut self) {
+    /// The selected session's client and log.
+    fn selected_log(&mut self) -> Option<(ClientKind, PathBuf, String)> {
         let Some(session) = self.selected_session() else {
             self.notice = Some("no session selected".to_string());
+            return None;
+        };
+        let found = session
+            .detail
+            .transcript
+            .clone()
+            .map(|log| (session.client, log, session.display_name()));
+        if found.is_none() {
+            self.notice = Some("no log for this session".to_string());
+        }
+        found
+    }
+
+    /// Build the explorer page, then queue it.
+    pub fn open_explorer(&mut self) {
+        let Some((client, log, _)) = self.selected_log() else {
             return;
         };
-        match digest::write(session) {
-            Ok(path) => self.pending_open = Some(path),
-            Err(error) => self.notice = Some(format!("digest failed: {error}")),
+        // An open thread names the agent to show.
+        let focus = self.thread.as_ref().and_then(|thread| {
+            thread
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.trim_start_matches("agent-").to_string())
+        });
+        match explorer::write_log(client, &log, focus.as_deref()) {
+            Ok(path) => self.pending_browser = Some(path),
+            Err(error) => self.notice = Some(format!("explorer failed: {error}")),
+        }
+    }
+
+    /// Start an AI summary of the session.
+    pub fn start_summary(&mut self) {
+        if let Some(job) = &self.summary_job {
+            self.notice = Some(format!("still summarizing {}", job.name));
+            return;
+        }
+        let Some((client, log, name)) = self.selected_log() else {
+            return;
+        };
+        let (send, done) = std::sync::mpsc::channel();
+        let path = log.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(summary::run(client, &path));
+        });
+        self.summary_job = Some(SummaryJob {
+            name,
+            client,
+            log,
+            done,
+        });
+    }
+
+    /// Check the summary; open the page when done.
+    pub fn poll_summary(&mut self) {
+        let Some(job) = &self.summary_job else {
+            return;
+        };
+        let outcome = match job.done.try_recv() {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("summary stopped".to_string()),
+        };
+        let job = self.summary_job.take().expect("checked above");
+        match outcome {
+            Ok(()) => match explorer::write_log(job.client, &job.log, None) {
+                Ok(path) => {
+                    self.pending_browser = Some(path);
+                    self.notice = Some(format!("summary ready: {}", job.name));
+                }
+                Err(error) => self.notice = Some(format!("explorer failed: {error}")),
+            },
+            Err(error) => self.notice = Some(format!("summary failed: {error}")),
         }
     }
 

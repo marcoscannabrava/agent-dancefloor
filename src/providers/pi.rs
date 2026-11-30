@@ -193,7 +193,7 @@ fn text_content(content: &Value) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n").chars().take(PROMPT_CHARS_MAX).collect())
 }
 
-fn active_path(entries: &[Value]) -> Vec<&Value> {
+pub(crate) fn active_path(entries: &[Value]) -> Vec<&Value> {
     let body = entries
         .iter()
         .filter(|entry| entry.get("type").and_then(Value::as_str) != Some("session"))
