@@ -211,7 +211,9 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("j/k", "move"),
             ("enter", "focus pane"),
             ("/", "filter"),
-            ("o/O", "log/digest"),
+            ("o", "log"),
+            ("O", "explorer"),
+            ("S", "summary"),
             ("tab", "pane"),
             ("1-5", "jump"),
             ("s", "sort"),
@@ -238,6 +240,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("space/b", "page"),
             ("g/G", "ends"),
             ("o", "raw log"),
+            ("O", "explorer"),
             ("esc", "close"),
         ],
     };
@@ -262,6 +265,12 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     }
     for pair in help {
         push(&mut spans, pair);
+    }
+    if let Some(job) = &app.summary_job {
+        spans.push(Span::styled(
+            format!("   summarizing {}…", job.name),
+            Style::new().fg(ACCENT),
+        ));
     }
     if let Some(notice) = &app.notice {
         spans.push(Span::styled(
@@ -296,7 +305,8 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         label_value("↑ / ↓", "previous or next open trace"),
         label_value("g / G", "top or end of an agent thread"),
         label_value("o", "open the raw log in $EDITOR"),
-        label_value("O", "open a digest: thinking, commands, agents"),
+        label_value("O", "open the trajectory explorer in a browser"),
+        label_value("S", "write an AI summary, then open the explorer"),
         label_value("? ", "close this help"),
         label_value("q", "quit"),
         Line::raw(""),

@@ -12,9 +12,14 @@ A terminal dashboard for your live Claude Code, Codex, and Pi sessions. It is `l
 - **Lists subagents** and opens the full thread of each one.
 - **Streams the session trace**, newest first: prompts, thinking, replies, tool calls, and
   results. You can open a trace or copy its text.
-- **Opens the raw log** or a readable Markdown digest in your editor.
+- **Opens the trajectory explorer** in your browser. It shows the full run: each turn, each
+  model step, the thinking behind each tool call, the results, the subagents, and the time and
+  tokens of each step.
+- **Writes an AI summary** of a run when you ask for it.
+- **Opens the raw log** in your editor.
 - **Prints a plain-text table** with `--once`, for scripts and pipes.
-- **Read-only.** It reads local files. It does not call an API or change agent state.
+- **Read-only.** It reads local files. It does not change agent state. It calls a model only
+  when you press `S`.
 
 ## Install
 
@@ -32,6 +37,7 @@ dancefloor --once                 # one plain-text table, then exit
 dancefloor --interval 5           # refresh every 5 seconds instead of 2
 dancefloor --context-limit 1m     # pin the context window for every session
 dancefloor --context-default 1m   # the window to assume when a session proves nothing
+dancefloor explore <session-id>   # open the trajectory explorer for any session
 ```
 
 - A token count can be `1m`, `200k`, or `750000`.
@@ -80,7 +86,8 @@ Press `s` to change the sort order:
 | `shift-tab` `h` `←`     | Previous pane                                              |
 | `1` to `5`              | Go to Detail, Agents, Prompt, Usage, or Activity           |
 | `o`                     | Open the raw session log in your editor                    |
-| `O`                     | Open a digest of the session in your editor                |
+| `O`                     | Open the trajectory explorer in your browser               |
+| `S`                     | Write an AI summary, then open the explorer                |
 | `s`                     | Change the sort order                                      |
 | `r`                     | Refresh now                                                |
 | `?`                     | Help                                                       |
@@ -171,17 +178,66 @@ Under 90 columns, the session list goes above the panes.
   - Example: `type:bash cargo` shows the Bash calls that run cargo.
 - Codex encrypts most of its reasoning. Only the reasoning summaries show as thinking.
 
-## Editor and digest
+## Trajectory explorer
 
-- `o` and `O` use `$VISUAL`, then `$EDITOR`, then `vi`.
-- The dashboard waits until the editor closes.
-- The digest is a Markdown file in `$TMPDIR/dancefloor/`. It contains:
-  - The prompts and the thinking.
-  - Each tool call with its full command.
-  - One section for each agent, so you can see which agent did what.
-  - For Claude Code, the type and task of each subagent.
-- The digest reads the full log, not only the tail.
-- Codex usually encrypts its reasoning. The digest shows `(encrypted)` for those steps.
+Press `O` to open the explorer for the selected session. You can also press `O` in an open
+tool call or subagent thread. To open a session that has stopped, use the command line:
+
+```sh
+dancefloor explore <session-id>          # find the log by session id
+dancefloor explore path/to/log.jsonl     # or give the log file
+dancefloor explore <session-id> --summary --no-open
+```
+
+The explorer is one HTML file in `$TMPDIR/dancefloor/`. It works offline and loads nothing
+from the network. It reads the full log, not only the tail. Press `O` again to rebuild it.
+
+**Overview** shows the run at a glance:
+
+- Wall time, working time, turns, model steps, tool calls, failed calls, tokens, and cost.
+- The AI summary, if you made one. Each item links to the steps that support it.
+- A timeline with one lane for each agent. It shows when the model worked and when tools ran.
+  Long idle gaps are made short.
+- Each turn: your prompt next to the final reply.
+- Tools, with counts, failures, and average time. Click a tool to see only its calls.
+- Files that the agents read or changed. Click a file to find the calls.
+- The context window for each step, with the points where the context was compacted.
+- Failed calls and subagents. Click a row to go to the step.
+
+**Trajectory** shows each step in order:
+
+- Each model step shows its thinking, its text, and its tool calls together.
+- Click **why?** on a tool call to see the reasoning that came before it.
+- Edits show as diffs. Shell calls show the command, the output, and stderr. Todo lists show
+  as check lists.
+- An `Agent` call can show the subagent thread in place, or open it as the main view.
+- Presets: Everything, Conversation, Agent replies, Reasoning, and Tool calls.
+- Toggles for prompts, replies, thinking, tools, results, and system events. Filters for one
+  tool and for failed calls only. A text search that marks each match.
+- The inspector shows the time, the model, the stop reason, the token use, and the raw data
+  of the selected step.
+- Copy a step or the full filtered view as Markdown.
+
+Explorer keys: `j` `k` move between steps, `[` `]` move between turns, `e` `E` go to the next
+or previous failed call, `/` search, `t` open all thinking, `r` show or hide results, `x` fold
+tool calls, `i` inspector, `c` copy the step, `u` go to the parent agent, `?` help.
+
+### AI summary
+
+- Press `S` to summarize the selected session. The footer shows the progress.
+- dancefloor sends a short form of the log to `claude -p`, with no tools. The summary has the
+  outcome, the findings, the decisions, the problems, and the open items.
+- When it is done, the explorer opens with the summary on top.
+- The summary is kept in `~/.cache/dancefloor/summaries/`. The explorer tells you when the log
+  has grown since the summary.
+- `DANCEFLOOR_SUMMARY_MODEL` sets the model. The default is `sonnet`.
+- `DANCEFLOOR_SUMMARIZER` sets the command to run in place of `claude`.
+
+## Editor
+
+- `o` uses `$VISUAL`, then `$EDITOR`, then `vi`. The dashboard waits until the editor closes.
+- The explorer uses `$BROWSER`, then `xdg-open` (or `open` on macOS). The dashboard does not
+  wait for the browser.
 
 ## Config
 

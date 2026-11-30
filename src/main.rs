@@ -21,6 +21,9 @@ struct Options {
 }
 
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("explore") {
+        return explore(std::env::args().skip(2).collect());
+    }
     let options = match parse_args()? {
         Some(options) => options,
         // --help printed its text; that is a successful run, not a refusal.
@@ -64,6 +67,13 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
             }
         }
 
+        app.poll_summary();
+        if let Some(path) = app.pending_browser.take() {
+            app.notice = Some(
+                editor::open_browser(&path).unwrap_or_else(|| "explorer opened in your browser".into()),
+            );
+        }
+
         if let Some(path) = app.pending_open.take() {
             // Hand the terminal to the editor.
             ratatui::restore();
@@ -95,6 +105,7 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
     if app.focus == Focus::Trace {
         match code {
             KeyCode::Char('y') => app.copy_trace(),
+            KeyCode::Char('O') => app.open_explorer(),
             KeyCode::Char('j') | KeyCode::Down => app.step_trace(1),
             KeyCode::Char('k') | KeyCode::Up => app.step_trace(-1),
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.close_trace(),
@@ -132,6 +143,7 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
             KeyCode::Char('g') | KeyCode::Home => app.thread_home(),
             KeyCode::Char('G') | KeyCode::End => app.thread_end(),
             KeyCode::Char('o') => app.open_raw_log(),
+            KeyCode::Char('O') => app.open_explorer(),
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.close_thread(),
             _ => {}
         }
@@ -169,13 +181,48 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('4') => app.tab = Tab::Usage,
         KeyCode::Char('5') => app.tab = Tab::Activity,
         KeyCode::Char('o') => app.open_raw_log(),
-        KeyCode::Char('O') => app.open_digest(),
+        KeyCode::Char('O') => app.open_explorer(),
+        KeyCode::Char('S') => app.start_summary(),
         KeyCode::Char('s') => app.cycle_sort(),
         KeyCode::Char('r') => app.refresh(),
         KeyCode::Char('?') => app.show_help = true,
         KeyCode::Char('/') => app.start_filter(),
         _ => {}
     }
+}
+
+/// `explore`: write the page for any log.
+fn explore(args: Vec<String>) -> Result<()> {
+    let no_open = args.iter().any(|a| a == "--no-open");
+    let with_summary = args.iter().any(|a| a == "--summary");
+    let Some(target) = args.iter().find(|a| !a.starts_with("--")) else {
+        bail!("usage: dancefloor explore <SESSION-ID | LOG.jsonl> [--summary] [--no-open]");
+    };
+    let path = std::path::Path::new(target);
+    let (client, log) = if path.is_file() {
+        (dancefloor::trajectory::client_for(path), path.to_path_buf())
+    } else {
+        let mut homes = dancefloor::providers::ProviderHomes::from_env();
+        if let Ok(home) = discovery::claude_home() {
+            homes.claude = home;
+        }
+        dancefloor::trajectory::find_log(&homes, target)
+            .with_context(|| format!("no log found for {target}"))?
+    };
+    if with_summary {
+        eprintln!("summarizing with claude -p…");
+        if let Err(error) = dancefloor::summary::run(client, &log) {
+            bail!("summary failed: {error}");
+        }
+    }
+    let page = dancefloor::explorer::write_log(client, &log, None).context("write explorer")?;
+    println!("{}", page.display());
+    if !no_open {
+        if let Some(error) = editor::open_browser(&page) {
+            eprintln!("{error}");
+        }
+    }
+    Ok(())
 }
 
 /// `--once` writes one plain-text table and exits, for a shell prompt or a pipe.
@@ -305,6 +352,7 @@ fn print_help() {
 
 USAGE:
     dancefloor [OPTIONS]
+    dancefloor explore <SESSION-ID | LOG.jsonl> [--summary] [--no-open]
 
 OPTIONS:
     -i, --interval <SECONDS>   Refresh interval, 1 to {INTERVAL_SECS_MAX} (default {INTERVAL_SECS_DEFAULT})
@@ -333,7 +381,8 @@ KEYS:
     y          copy an open tool call
     g G        top or end of an open agent thread
     o          open the raw log in $EDITOR
-    O          open a digest: thinking, commands, agents
+    O          open the trajectory explorer in your browser
+    S          write an AI summary with claude -p, then open it
     tab        next pane, shift-tab previous
     1 - 5      Detail, Agents, Prompt, Usage, Activity
     s          cycle sort order
