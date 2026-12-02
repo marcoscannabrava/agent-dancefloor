@@ -1,4 +1,4 @@
-//! The right-hand pane: five views over the selected session.
+//! The right-hand pane: three views over the selected session.
 
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
@@ -33,10 +33,8 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
 
     match app.tab {
         Tab::Detail => draw_detail(frame, app, session, content),
-        Tab::Agents => draw_agents(frame, app, session, content),
-        Tab::Prompt => draw_prompt(frame, session, content),
-        Tab::Usage => draw_usage(frame, app, session, content),
         Tab::Activity => super::activity::draw(frame, app, session, content),
+        Tab::Agents => draw_agents(frame, app, session, content),
     }
 }
 
@@ -92,6 +90,7 @@ fn draw_detail(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
     lines.insert(1, context_line(app, session, area.width));
     lines.extend(location_lines(session));
     lines.extend(runtime_lines(session));
+    lines.extend(usage_lines(app, session, area.width));
     lines.extend(problem_lines(&session.detail));
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
@@ -390,49 +389,58 @@ fn draw_agents(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
     frame.render_widget(Paragraph::new(visible), body);
 }
 
-fn draw_prompt(frame: &mut Frame, session: &Session, area: Rect) {
-    let mut lines = Vec::new();
-    if let Some(title) = &session.detail.title {
-        lines.push(Line::from(Span::styled(
-            title.clone(),
-            Style::new().fg(ACCENT).bold(),
-        )));
-        lines.push(Line::raw(""));
-    }
-    match &session.detail.last_prompt {
-        Some(prompt) => {
-            for line in prompt.lines() {
-                lines.push(Line::raw(line.to_string()));
-            }
-        }
-        None => lines.push(Line::from(Span::styled(
-            "No user prompt found in the transcript tail.",
-            Style::new().fg(LABEL),
-        ))),
-    }
-
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
-}
-
-fn draw_usage(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
+/// Token usage breakdown with horizontal bars like the context bar, plus tail totals.
+fn usage_lines(app: &App, session: &Session, width: u16) -> Vec<Line<'static>> {
     let detail = &session.detail;
     let mut lines = vec![
-        context_line(app, session, area.width),
         Line::raw(""),
-        Line::from(Span::styled("newest request", Style::new().fg(ACCENT).bold())),
+        Line::from(Span::styled("usage", Style::new().fg(ACCENT).bold())),
     ];
 
     match &detail.usage {
         Some(usage) => {
-            lines.push(label_value("input", tokens_short(usage.input)));
-            lines.push(label_value("cache read", tokens_short(usage.cache_read)));
-            lines.push(label_value(
-                "cache write",
-                tokens_short(usage.cache_creation),
+            let total = usage.total();
+            let (limit, _) = session.context_limit(app.limits);
+            lines.push(usage_bar_line(
+                "cache read",
+                usage.cache_read,
+                total,
+                Color::Cyan,
+                width,
             ));
-            lines.push(label_value("output", tokens_short(usage.output)));
-            lines.push(label_value("total", tokens_short(usage.total())));
-            lines.push(label_value("peak seen", tokens_short(detail.usage_peak)));
+            lines.push(usage_bar_line(
+                "cache write",
+                usage.cache_creation,
+                total,
+                Color::Yellow,
+                width,
+            ));
+            lines.push(usage_bar_line(
+                "input",
+                usage.input,
+                total,
+                Color::Blue,
+                width,
+            ));
+            lines.push(usage_bar_line(
+                "output",
+                usage.output,
+                total,
+                Color::Magenta,
+                width,
+            ));
+            let peak_ratio = if limit == 0 {
+                0.0
+            } else {
+                detail.usage_peak as f64 / limit as f64
+            };
+            lines.push(usage_bar_line(
+                "peak",
+                detail.usage_peak,
+                limit,
+                context_color(peak_ratio),
+                width,
+            ));
         }
         None => lines.push(Line::from(Span::styled(
             "no usage recorded yet",
@@ -441,36 +449,52 @@ fn draw_usage(frame: &mut Frame, app: &App, session: &Session, area: Rect) {
     }
 
     let totals = &detail.totals;
-    lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled(
-        "recent activity",
-        Style::new().fg(ACCENT).bold(),
-    )));
-    // These sum the parsed tail, not the session, so the pane must say so.
-    lines.push(Line::from(Span::styled(
-        "(over the transcript tail, not the whole session)",
-        Style::new().fg(LABEL),
-    )));
-    lines.push(label_value(
-        "messages",
-        format!(
-            "{} assistant · {} user",
-            totals.assistant_messages, totals.user_messages
-        ),
-    ));
-    lines.push(label_value("output", tokens_short(totals.output_tokens)));
-    lines.push(label_value(
-        "thinking",
-        tokens_short(totals.thinking_tokens),
-    ));
-    lines.push(label_value(
-        "cache write",
-        tokens_short(totals.cache_creation_tokens),
-    ));
-    lines.push(label_value("web search", totals.web_searches.to_string()));
+    let mut tail_parts = vec![
+        format!("{} asst · {} user", totals.assistant_messages, totals.user_messages),
+        format!("{} out", tokens_short(totals.output_tokens)),
+    ];
+    if totals.thinking_tokens > 0 {
+        tail_parts.push(format!("{} think", tokens_short(totals.thinking_tokens)));
+    }
+    if totals.cache_creation_tokens > 0 {
+        tail_parts.push(format!("{} cache w", tokens_short(totals.cache_creation_tokens)));
+    }
+    if totals.web_searches > 0 {
+        tail_parts.push(format!("{} web", totals.web_searches));
+    }
+    lines.push(label_value("recent", tail_parts.join(" · ")));
     if let Some(tier) = &detail.service_tier {
         lines.push(label_value("tier", tier.clone()));
     }
+    lines
+}
 
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+/// One usage row: label, right-aligned token count, bar, and percentage.
+fn usage_bar_line(
+    label: &'static str,
+    value: u64,
+    denom: u64,
+    color: Color,
+    width: u16,
+) -> Line<'static> {
+    let ratio = if denom == 0 {
+        0.0
+    } else {
+        (value as f64 / denom as f64).clamp(0.0, 1.0)
+    };
+    let count = format!("{:>6}", tokens_short(value));
+    let percent = format!(" {:>3.0}%", ratio * 100.0);
+    let fixed = 12 + count.chars().count() + 2 + percent.len();
+    let cells = (width as usize).saturating_sub(fixed).min(30);
+
+    let mut spans = vec![
+        Span::styled(format!("{label:<12}"), Style::new().fg(LABEL)),
+        Span::styled(count, Style::new().fg(color)),
+    ];
+    if cells > 0 {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(bar(ratio, cells), Style::new().fg(color)));
+    }
+    spans.push(Span::styled(percent, Style::new().fg(color)));
+    Line::from(spans)
 }

@@ -14,28 +14,18 @@ use crate::{clipboard, digest, explorer, process, providers, settings, subagents
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Detail,
-    Agents,
-    Prompt,
-    Usage,
     Activity,
+    Agents,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
-        Tab::Detail,
-        Tab::Agents,
-        Tab::Prompt,
-        Tab::Usage,
-        Tab::Activity,
-    ];
+    pub const ALL: [Tab; 3] = [Tab::Detail, Tab::Activity, Tab::Agents];
 
     pub fn title(self) -> &'static str {
         match self {
             Tab::Detail => "Detail",
-            Tab::Agents => "Agents",
-            Tab::Prompt => "Prompt",
-            Tab::Usage => "Usage",
             Tab::Activity => "Activity",
+            Tab::Agents => "Agents",
         }
     }
 

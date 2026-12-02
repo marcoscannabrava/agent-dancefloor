@@ -198,10 +198,8 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Tab | KeyCode::Char('l') | KeyCode::Right => app.next_tab(),
         KeyCode::BackTab | KeyCode::Char('h') | KeyCode::Left => app.previous_tab(),
         KeyCode::Char('1') => app.tab = Tab::Detail,
-        KeyCode::Char('2') => app.tab = Tab::Agents,
-        KeyCode::Char('3') => app.tab = Tab::Prompt,
-        KeyCode::Char('4') => app.tab = Tab::Usage,
-        KeyCode::Char('5') => app.tab = Tab::Activity,
+        KeyCode::Char('2') => app.tab = Tab::Activity,
+        KeyCode::Char('3') => app.tab = Tab::Agents,
         KeyCode::Char('o') => app.open_raw_log(),
         KeyCode::Char('O') => app.open_explorer(),
         KeyCode::Char('S') => app.start_summary(),
@@ -411,7 +409,7 @@ KEYS:
     O          open the trajectory explorer in your browser
     S          write an AI summary with claude -p, then open it
     tab        next pane, shift-tab previous
-    1 - 5      Detail, Agents, Prompt, Usage, Activity
+    1 - 3      Detail, Activity, Agents
     s          cycle sort order
     r          refresh now
     ?          help

@@ -410,6 +410,27 @@ fn detail_pane_shows_the_session_facts() {
         screen.contains("53%"),
         "context percentage missing:\n{screen}"
     );
+    // Usage breakdown with bars is integrated into Detail.
+    assert!(screen.contains("cache read"), "cache read missing:\n{screen}");
+    assert!(screen.contains("cache write"), "cache write missing:\n{screen}");
+    assert!(screen.contains("peak"), "peak missing:\n{screen}");
+    assert!(screen.contains("99%"), "cache read bar pct missing:\n{screen}");
+    assert!(screen.contains("60%"), "peak bar pct missing:\n{screen}");
+    assert!(screen.contains("86 asst · 50 user"), "recent totals missing:\n{screen}");
+    assert!(screen.contains("standard"), "tier missing:\n{screen}");
+}
+
+#[test]
+fn tabs_are_ordered_detail_activity_agents_without_prompt_or_usage() {
+    assert_eq!(Tab::ALL, [Tab::Detail, Tab::Activity, Tab::Agents]);
+    let app = app_with(vec![populated_session()]);
+    let screen = render(&app, 140, 40);
+    let detail_pos = screen.find("1 Detail").expect("1 Detail tab");
+    let activity_pos = screen.find("2 Activity").expect("2 Activity tab");
+    let agents_pos = screen.find("3 Agents").expect("3 Agents tab");
+    assert!(detail_pos < activity_pos && activity_pos < agents_pos);
+    assert!(!screen.contains("Prompt"), "Prompt tab should be removed:\n{screen}");
+    assert!(!screen.contains("Usage"), "Usage tab should be removed:\n{screen}");
 }
 
 /// The bug this guards: a 1M session under 200k of usage was measured against
