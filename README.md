@@ -2,7 +2,7 @@
 
 A terminal dashboard for your live Claude Code, Codex, and Pi sessions. It is `lazydocker` for agents.
 
-![dancefloor dashboard](screenshot.png)
+![dancefloor dashboard](screenshots/sessions.png)
 
 ## Features
 
@@ -83,15 +83,15 @@ Press `s` to change the sort order:
 | `esc`                   | Go back to the session list. From the list, quit.          |
 | `/`                     | Filter the Activity pane                                   |
 | `tab` `l` `→`           | Next pane                                                  |
-| `shift-tab` `h` `←`     | Previous pane                                              |
+| `shift+tab` `h` `←`     | Previous pane                                              |
 | `1` to `5`              | Go to Detail, Agents, Prompt, Usage, or Activity           |
 | `o`                     | Open the raw session log in your editor                    |
-| `O`                     | Open the trajectory explorer in your browser               |
+| `shift+O`               | Open the trajectory explorer in your browser               |
 | `S`                     | Write an AI summary, then open the explorer                |
 | `s`                     | Change the sort order                                      |
 | `r`                     | Refresh now                                                |
 | `?`                     | Help                                                       |
-| `q` `ctrl-c`            | Quit                                                       |
+| `q` `ctrl+c`            | Quit                                                       |
 
 The coloured border shows which half has the keys: the session list or the pane.
 
@@ -103,7 +103,7 @@ The coloured border shows which half has the keys: the session list or the pane.
 | `↑` `↓`                 | Move the cursor                        |
 | `enter`                 | Keep the filter and browse the list    |
 | `esc`                   | Clear the filter                       |
-| `ctrl-u`                | Erase the filter text                  |
+| `ctrl+u`                | Erase the filter text                  |
 
 With a filter set, `esc` in the pane clears the filter first.
 
@@ -127,96 +127,25 @@ With a filter set, `esc` in the pane clears the filter first.
 | `y`                     | Copy the full text             |
 | `esc` `enter` `q`       | Close the trace                |
 
-## The panes
+## Features
 
 Under 90 columns, the session list goes above the panes.
 
-### 1. Detail
+### Main TUI Panes
 
-- Session name and status, and how long it has had that status.
-- Context use as a bar.
-- Directory, git branch, worktree, and pull request.
-- Model and permission mode.
-- Uptime, and CPU and memory of the process.
+1. Detail Pane: session's overview with context, status, model, and other metrics.
+2. Activity Pane: prompts, tool calls, and turn-by-turn overview
+3. Agents: lists agents used in session
 
-### 2. Agents
+![Activity waterfall](screenshots/activity.png)
 
-- One row for each subagent that the session started.
-- Each row shows the agent type, its prompt or skill, and how long it has been idle.
-- Press `enter` on an agent to open its thread: the prompt, the thinking, the tool calls, and
-  the replies.
-- The thread reloads when the agent writes more.
+### Trajectory and Waterfall HTML Explorer
 
-### 3. Prompt
+Press `shift+O` to open the explorer for the selected session. The explorer is one HTML file in `$TMPDIR/dancefloor/`.
 
-- The last prompt that the user sent.
-- The session title above it.
+![Trajectory explorer overview](screenshots/explorer-overview.png)
 
-### 4. Usage
-
-- The newest request, split into input, cache read, cache write, and output tokens.
-- Totals for recent activity in the part of the transcript that was read.
-
-### 5. Activity
-
-- The recap that Claude writes when you leave a session. A recap is a `/config` setting, so
-  most sessions do not have one.
-- The skill or MCP tool that drives the turn.
-- The length of the last turn.
-- The files that the session edited.
-- Every trace, newest first: your prompts, the thinking, the replies, the tool calls, and the
-  tool results. Each trace uses one row.
-- When the pane has focus, the bottom of the screen shows the full text of the row under the
-  cursor.
-- Press `enter` to open a trace. Press `y` to copy its full text.
-- Press `/` to filter the list. The list changes as you type. An empty filter shows
-  examples.
-  - `type:reply` keeps one type of trace. The types are `you`, `thinking`, `reply`, `tool`,
-    `result`, and each tool name, such as `type:bash`.
-  - Two `type:` words keep traces of either type.
-  - All other words must be in the trace. Case does not matter.
-  - Example: `type:bash cargo` shows the Bash calls that run cargo.
-- Codex encrypts most of its reasoning. Only the reasoning summaries show as thinking.
-
-## Trajectory explorer
-
-Press `O` to open the explorer for the selected session. You can also press `O` in an open
-tool call or subagent thread. To open a session that has stopped, use the command line:
-
-```sh
-dancefloor explore <session-id>          # find the log by session id
-dancefloor explore path/to/log.jsonl     # or give the log file
-dancefloor explore <session-id> --summary --no-open
-```
-
-The explorer is one HTML file in `$TMPDIR/dancefloor/`. It works offline and loads nothing
-from the network. It reads the full log, not only the tail. Press `O` again to rebuild it.
-
-**Overview** shows the run at a glance:
-
-- Wall time, working time, turns, model steps, tool calls, failed calls, tokens, and cost.
-- The AI summary, if you made one. Each item links to the steps that support it.
-- A timeline with one lane for each agent. It shows when the model worked and when tools ran.
-  Long idle gaps are made short.
-- Each turn: your prompt next to the final reply.
-- Tools, with counts, failures, and average time. Click a tool to see only its calls.
-- Files that the agents read or changed. Click a file to find the calls.
-- The context window for each step, with the points where the context was compacted.
-- Failed calls and subagents. Click a row to go to the step.
-
-**Trajectory** shows each step in order:
-
-- Each model step shows its thinking, its text, and its tool calls together.
-- Click **why?** on a tool call to see the reasoning that came before it.
-- Edits show as diffs. Shell calls show the command, the output, and stderr. Todo lists show
-  as check lists.
-- An `Agent` call can show the subagent thread in place, or open it as the main view.
-- Presets: Everything, Conversation, Agent replies, Reasoning, and Tool calls.
-- Toggles for prompts, replies, thinking, tools, results, and system events. Filters for one
-  tool and for failed calls only. A text search that marks each match.
-- The inspector shows the time, the model, the stop reason, the token use, and the raw data
-  of the selected step.
-- Copy a step or the full filtered view as Markdown.
+![Trajectory explorer waterfall](screenshots/explorer-waterfall.png)
 
 Explorer keys: `j` `k` move between steps, `[` `]` move between turns, `e` `E` go to the next
 or previous failed call, `/` search, `t` open all thinking, `r` show or hide results, `x` fold
@@ -224,40 +153,33 @@ tool calls, `i` inspector, `c` copy the step, `u` go to the parent agent, `?` he
 
 ### AI summary
 
-- Press `S` to summarize the selected session. The footer shows the progress.
-- dancefloor sends a short form of the log to `claude -p`, with no tools. The summary has the
+Press `S` to summarize the selected session. 
+
+`dancefloor` sends a short form of the log to `claude -p`, with no tools. The summary has the
   outcome, the findings, the decisions, the problems, and the open items.
-- When it is done, the explorer opens with the summary on top.
-- The summary is kept in `~/.cache/dancefloor/summaries/`. The explorer tells you when the log
-  has grown since the summary.
-- `DANCEFLOOR_SUMMARY_MODEL` sets the model. The default is `sonnet`.
-- `DANCEFLOOR_SUMMARIZER` sets the command to run in place of `claude`.
 
-## Editor
+The summary is kept in `~/.cache/dancefloor/summaries/`. The explorer tells you when the log has grown since the summary.
 
-- `o` uses `$VISUAL`, then `$EDITOR`, then `vi`. The dashboard waits until the editor closes.
-- The explorer uses `$BROWSER`, then `xdg-open` (or `open` on macOS). The dashboard does not
-  wait for the browser.
+> `DANCEFLOOR_SUMMARY_MODEL` sets the model. The default is `sonnet`.
+> `DANCEFLOOR_SUMMARIZER` sets the command to run in place of `claude`.
+
 
 ## Config
 
-Set the default context window in `~/.config/dancefloor/config.json`. Then you do not need
-`--context-default` on each run. `dancefloor` uses `$XDG_CONFIG_HOME` when it is set.
+`dancefloor` uses `$XDG_CONFIG_HOME` when set.
 
 ```json
+// ~/.config/dancefloor/config.json
 {
-  "default_context_limit": "1m"
+  "default_context_limit": "1m" // Set the default context window
 }
 ```
 
-- The value takes the same shorthand as the flag, or a plain number.
-- `--context-default` overrides the file.
-- A missing or incomplete file is not an error.
-
 ## Where the data comes from
 
-`dancefloor` reads files that the clients already write. It does not call an API. It does not
-write to Claude Code, Codex, or Pi state.
+`dancefloor` reads standard files written by agents. It does not call API nor writes to agents' state.
+
+It has integrations for Claude Code, Codex, Pi, and Antigravity.
 
 | Source | What it gives |
 | ------ | ------------- |
@@ -280,50 +202,10 @@ write to Claude Code, Codex, or Pi state.
 - A missing provider directory counts as empty.
 - A process with no transcript shows as a process-only row, where the client supports it.
 
-## Known limits
-
-### The context limit is a best guess
-
-Claude Code records the base model id, such as `claude-opus-5`, even for the `[1m]`
-long-context variant. So the log does not state the window. `dancefloor` uses the strongest
-signal it has, in this order:
-
-| Signal      | Where it comes from                                                  |
-| ----------- | -------------------------------------------------------------------- |
-| Override    | `--context-limit`                                                    |
-| Observed    | Usage is already past 200k, so the window must be 1M                 |
-| Recorded    | A `cost-state` line that billed this model at `[1m]`                 |
-| Configured  | The model that Claude Code settings name for the session's directory |
-| Declared    | `--context-default`, or the config file                              |
-| Assumed     | Nothing else applies, so 200k                                        |
-
-- A live session often has none of the first four signals:
-  - Claude Code writes `cost-state` at shutdown. A running session has none, unless it
-    resumed from a session that ended.
-  - Settings only help when they name a `model`. Many people pick the model with `/model`.
-- So a new 1M session shows as 200k until its usage passes 200k. Set
-  `default_context_limit` to fix this.
-- A `~` after the limit means it is the 200k fallback.
-
-### Rate limits are not shown
-
-Claude Code sends the 5-hour and 7-day figures to the status line hook on stdin. It does not
-write them to disk, so other tools cannot read them.
-
-### Recent activity covers only the transcript tail
-
-- A transcript can grow very large, so `dancefloor` reads only the last megabyte.
-- The Usage pane tells you this.
-- The last prompt is the exception. `dancefloor` searches further back for it, because a long
-  turn can push it out of that window.
-
 ## Develop
 
 ```sh
-cargo test          # unit tests plus the render suite
+cargo test             # unit tests plus the render suite
 cargo run -- --once
+cargo install --path . # builds binary
 ```
-
-- The render suite draws the real UI on a test backend at six terminal sizes, down to 1x1.
-- `ratatui` panics when a fixed-size region does not fit. So a new panel with an unguarded
-  length constraint fails the tests, and does not break the app on a small terminal.
