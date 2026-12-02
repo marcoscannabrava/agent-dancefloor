@@ -8,6 +8,7 @@ pub enum ClientKind {
     Claude,
     Codex,
     Pi,
+    Antigravity,
 }
 
 impl ClientKind {
@@ -16,6 +17,7 @@ impl ClientKind {
             Self::Claude => "Claude",
             Self::Codex => "Codex",
             Self::Pi => "Pi",
+            Self::Antigravity => "Antigravity",
         }
     }
     pub fn short_label(self) -> &'static str {
@@ -23,6 +25,7 @@ impl ClientKind {
             Self::Claude => "CL",
             Self::Codex => "CX",
             Self::Pi => "PI",
+            Self::Antigravity => "AG",
         }
     }
 }

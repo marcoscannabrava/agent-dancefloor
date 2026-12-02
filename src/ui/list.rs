@@ -44,7 +44,7 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
             )),
             Line::raw(""),
             Line::from(Span::styled(
-                " Start Claude Code, Codex, or Pi anywhere and it shows up here.",
+                " Start Claude Code, Codex, Pi, or Antigravity anywhere and it shows up here.",
                 Style::new().fg(LABEL),
             )),
         ])

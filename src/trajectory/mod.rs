@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::model::ClientKind;
 
+mod antigravity;
 mod claude;
 mod codex;
 mod pi;
@@ -184,6 +185,7 @@ pub fn load(client: ClientKind, log: &Path) -> std::io::Result<Trajectory> {
         ClientKind::Claude => claude::load(log)?,
         ClientKind::Codex => codex::load(log)?,
         ClientKind::Pi => pi::load(log)?,
+        ClientKind::Antigravity => antigravity::load(log)?,
     };
     trajectory.schema = SCHEMA;
     trajectory.client = client.label().to_string();
@@ -201,6 +203,11 @@ pub fn client_for(log: &Path) -> ClientKind {
         ClientKind::Codex
     } else if text.contains("/.pi/") {
         ClientKind::Pi
+    } else if text.contains("/antigravity-cli/")
+        || text.contains("/.gemini/antigravity")
+        || text.contains("/.system_generated/logs/transcript")
+    {
+        ClientKind::Antigravity
     } else {
         ClientKind::Claude
     }
@@ -308,10 +315,12 @@ pub fn cap_value(value: &Value) -> Value {
 }
 
 /// Input keys that name a call's target.
-const TARGET_KEYS: [&str; 10] = [
+const TARGET_KEYS: [&str; 14] = [
     "command",
+    "CommandLine",
     "cmd",
     "file_path",
+    "Path",
     "path",
     "pattern",
     "url",
@@ -319,6 +328,8 @@ const TARGET_KEYS: [&str; 10] = [
     "skill",
     "subagent_type",
     "prompt",
+    "Prompt",
+    "Message",
 ];
 
 /// Build a call with summary and target.
@@ -447,6 +458,10 @@ pub fn find_log(
     if let Some(path) = find_file(&codex, 4, &|name| name.ends_with(&format!("{id}.jsonl"))) {
         return Some((ClientKind::Codex, path));
     }
+    if let Some(path) = crate::providers::antigravity::session_transcript_path(&homes.antigravity, id)
+    {
+        return Some((ClientKind::Antigravity, path));
+    }
     find_file(&homes.pi_sessions, 2, &|name| {
         name.ends_with(&format!("{id}.jsonl"))
     })
@@ -520,6 +535,12 @@ mod tests {
         assert_eq!(
             client_for(Path::new("/h/.claude/projects/p/x.jsonl")),
             ClientKind::Claude
+        );
+        assert_eq!(
+            client_for(Path::new(
+                "/h/.gemini/antigravity-cli/brain/id/.system_generated/logs/transcript.jsonl"
+            )),
+            ClientKind::Antigravity
         );
     }
 }

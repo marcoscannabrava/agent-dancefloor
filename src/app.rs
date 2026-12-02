@@ -258,6 +258,13 @@ impl App {
                 message: err.to_string(),
             }),
         }
+        match providers::antigravity::discover(&self.provider_homes.antigravity, &snapshot) {
+            Ok(mut found) => sessions.append(&mut found),
+            Err(err) => self.provider_warnings.push(providers::ProviderWarning {
+                provider: "Antigravity",
+                message: err.to_string(),
+            }),
+        }
 
         for session in &mut sessions {
             if session.client != ClientKind::Claude {

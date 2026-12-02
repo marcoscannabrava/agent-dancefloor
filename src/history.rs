@@ -133,6 +133,22 @@ impl ClosedSession {
                     ..Default::default()
                 },
             },
+            ClientKind::Antigravity => match providers::antigravity::parse_session(
+                &homes.antigravity,
+                &self.session_id,
+                &self.transcript,
+            ) {
+                Ok((detail, parsed_cwd)) => {
+                    if !parsed_cwd.as_os_str().is_empty() {
+                        cwd = parsed_cwd;
+                    }
+                    detail
+                }
+                Err(_) => Detail {
+                    transcript: Some(self.transcript.clone()),
+                    ..Default::default()
+                },
+            },
         };
 
         if detail.transcript.is_none() {
@@ -175,6 +191,7 @@ pub fn scan(homes: &ProviderHomes, live: &HashSet<SessionKey>) -> Vec<ClosedSess
     found.extend(scan_claude(&homes.claude));
     found.extend(scan_codex(&homes.codex));
     found.extend(scan_pi(&homes.pi_sessions));
+    found.extend(scan_antigravity(&homes.antigravity));
 
     // Newest first before dedup so the freshest file wins on any key collision.
     found.sort_by_key(|s| std::cmp::Reverse(s.modified_at));
@@ -513,6 +530,56 @@ fn pi_user_text(content: Option<&Value>) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+fn scan_antigravity(home: &Path) -> Vec<ClosedSession> {
+    let workspaces = providers::antigravity::history_workspaces(home);
+    providers::antigravity::recent_brain_sessions(home)
+        .into_iter()
+        .take(HISTORY_MAX * 2)
+        .filter_map(|(id, path, modified)| {
+            parse_antigravity_meta(home, &id, &path, modified, &workspaces)
+        })
+        .take(HISTORY_MAX)
+        .collect()
+}
+
+fn parse_antigravity_meta(
+    home: &Path,
+    session_id: &str,
+    path: &Path,
+    modified_at: Option<SystemTime>,
+    workspaces: &HashMap<String, PathBuf>,
+) -> Option<ClosedSession> {
+    if !providers::antigravity::is_primary_transcript(path) {
+        return None;
+    }
+    let lines = read_head_and_tail(path).ok()?;
+    let mut prompt: Option<String> = None;
+    for line in &lines {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if entry.get("type").and_then(Value::as_str) == Some("USER_INPUT") {
+            if let Some(raw) = entry.get("content").and_then(Value::as_str) {
+                let extracted = providers::antigravity::extract_user_request(raw);
+                if !extracted.is_empty() {
+                    prompt = Some(truncate_chars(&extracted, PROMPT_PREVIEW_CHARS));
+                }
+            }
+        }
+    }
+    let title = providers::antigravity::annotation_title(home, session_id).unwrap_or_default();
+    let cwd = workspaces.get(session_id).cloned().unwrap_or_default();
+    Some(ClosedSession {
+        client: ClientKind::Antigravity,
+        session_id: session_id.to_owned(),
+        title,
+        cwd,
+        transcript: path.to_path_buf(),
+        modified_at,
+        prompt,
+    })
+}
+
 /// Read at most `HEAD_BYTES` from the start and `TAIL_BYTES` from the end.
 fn read_head_and_tail(path: &Path) -> std::io::Result<Vec<String>> {
     let mut file = std::fs::File::open(path)?;
@@ -591,6 +658,7 @@ mod tests {
             codex: root.join("codex"),
             pi_agent: root.join("pi"),
             pi_sessions: root.join("pi/sessions"),
+            antigravity: root.join("antigravity"),
         };
 
         // Claude session + subagent (subagent must be skipped)
@@ -657,15 +725,50 @@ mod tests {
         )
         .unwrap();
 
+        // Antigravity primary + subagent (subagent must be skipped)
+        let ag_primary = homes
+            .antigravity
+            .join("brain/ag-1/.system_generated/logs/transcript.jsonl");
+        let ag_sub = homes
+            .antigravity
+            .join("brain/ag-sub/.system_generated/logs/transcript.jsonl");
+        std::fs::create_dir_all(ag_primary.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(ag_sub.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(homes.antigravity.join("annotations")).unwrap();
+        std::fs::write(
+            homes.antigravity.join("annotations/ag-1.pbtxt"),
+            r#"title:"Antigravity Task""#,
+        )
+        .unwrap();
+        std::fs::write(
+            homes.antigravity.join("history.jsonl"),
+            r#"{"display":"build feature","timestamp":1000,"workspace":"/work/delta","conversationId":"ag-1"}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &ag_primary,
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-02T19:00:00Z","content":"<USER_REQUEST>\nbuild feature\n</USER_REQUEST>"}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &ag_sub,
+            r#"{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-02T19:00:01Z","content":"subagent"}
+"#,
+        )
+        .unwrap();
+
         let mut live = HashSet::new();
         live.insert(SessionKey::new(ClientKind::Claude, "c-live"));
 
         let found = scan(&homes, &live);
         let keys: HashSet<SessionKey> = found.iter().map(ClosedSession::key).collect();
-        assert_eq!(found.len(), 3, "found: {found:?}");
+        assert_eq!(found.len(), 4, "found: {found:?}");
         assert!(keys.contains(&SessionKey::new(ClientKind::Claude, "c-old")));
         assert!(keys.contains(&SessionKey::new(ClientKind::Codex, "cx-1")));
         assert!(keys.contains(&SessionKey::new(ClientKind::Pi, "pi-1")));
+        assert!(keys.contains(&SessionKey::new(ClientKind::Antigravity, "ag-1")));
 
         // Verify filtering & hydration
         let claude = found

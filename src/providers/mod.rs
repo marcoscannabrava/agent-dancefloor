@@ -1,6 +1,7 @@
 //! Provider adapters. They are deliberately read-only and tolerate missing
 //! or partially-written client state.
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod pi;
@@ -13,6 +14,7 @@ pub struct ProviderHomes {
     pub codex: PathBuf,
     pub pi_agent: PathBuf,
     pub pi_sessions: PathBuf,
+    pub antigravity: PathBuf,
 }
 
 impl ProviderHomes {
@@ -29,11 +31,15 @@ impl ProviderHomes {
         let pi_sessions = std::env::var_os("PI_CODING_AGENT_SESSION_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| pi_agent.join("sessions"));
+        let antigravity = std::env::var_os("ANTIGRAVITY_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".gemini/antigravity-cli"));
         Self {
             claude: home.join(".claude"),
             codex,
             pi_agent,
             pi_sessions,
+            antigravity,
         }
     }
 }

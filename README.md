@@ -1,12 +1,12 @@
 # dancefloor
 
-A terminal dashboard for your live Claude Code, Codex, and Pi sessions. It is `lazydocker` for agents.
+A terminal dashboard for your live Claude Code, Codex, Pi, and Antigravity sessions. It is `lazydocker` for agents.
 
 ![dancefloor dashboard](screenshots/sessions.png)
 
 ## Features
 
-- **Finds every live session** of Claude Code, Codex, and Pi on this machine.
+- **Finds every live session** of Claude Code, Codex, Pi, and Antigravity on this machine.
 - **Shows the status** of each session: waiting for you, busy, or idle.
 - **Shows context use** as a coloured bar per session.
 - **Lists subagents** and opens the full thread of each one.
@@ -189,6 +189,7 @@ It has integrations for Claude Code, Codex, Pi, and Antigravity.
 | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` | Codex session metadata, lifecycle, messages, reasoning summaries, tools, and token events |
 | `$CODEX_HOME/session_index.jsonl` | Codex thread names |
 | `$PI_CODING_AGENT_SESSION_DIR` (or `~/.pi/agent/sessions`) | Pi session headers, active-branch messages, model changes, and tools |
+| `$ANTIGRAVITY_HOME` (or `~/.gemini/antigravity-cli`) | Antigravity presence locks, `history.jsonl`, `annotations/*.pbtxt`, and `brain/<id>/.system_generated/logs/transcript.jsonl` |
 | `ps` | CPU and memory for each session process |
 | `wl-copy`, `xclip`, `xsel`, or `pbcopy` | The first one installed, to copy a trace |
 
@@ -199,6 +200,7 @@ It has integrations for Claude Code, Codex, Pi, and Antigravity.
 - Codex uses `$CODEX_HOME` (default `~/.codex`).
 - Pi uses `$PI_CODING_AGENT_DIR` (default `~/.pi/agent`) and `$PI_CODING_AGENT_SESSION_DIR`
   (default its `sessions` directory).
+- Antigravity uses `$ANTIGRAVITY_HOME` (default `~/.gemini/antigravity-cli`).
 - A missing provider directory counts as empty.
 - A process with no transcript shows as a process-only row, where the client supports it.
 

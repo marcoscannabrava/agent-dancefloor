@@ -7,7 +7,6 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::model::ClientKind;
 use crate::trajectory::{self, Part, StepKind};
 
 /// One thing an agent did.
@@ -25,21 +24,25 @@ pub enum Step {
 }
 
 /// Input keys that name a call's target.
-const INPUT_KEYS: [&str; 9] = [
+const INPUT_KEYS: [&str; 12] = [
     "command",
+    "CommandLine",
     "cmd",
     "file_path",
+    "Path",
     "path",
     "pattern",
     "url",
     "query",
     "skill",
     "prompt",
+    "Prompt",
 ];
 
-/// Read one Claude agent log.
+/// Read one agent log (detecting client from path).
 pub fn thread(log: &Path) -> std::io::Result<Vec<Step>> {
-    let trajectory = trajectory::load(ClientKind::Claude, log)?;
+    let client = trajectory::client_for(log);
+    let trajectory = trajectory::load(client, log)?;
     let mut steps = Vec::new();
     let Some(agent) = trajectory.agents.first() else {
         return Ok(steps);

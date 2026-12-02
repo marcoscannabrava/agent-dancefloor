@@ -959,6 +959,7 @@ fn closed_session_previews_and_opens_explorer() {
     let mut app = App::new(root.clone(), Duration::from_secs(2), Limits::default());
     app.provider_homes.codex = root.join("no-codex");
     app.provider_homes.pi_sessions = root.join("no-pi");
+    app.provider_homes.antigravity = root.join("no-antigravity");
 
     app.start_search();
     assert!(app.history_mode);
