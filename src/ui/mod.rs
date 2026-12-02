@@ -238,6 +238,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Focus::Pane if app.tab == crate::app::Tab::Activity => &[
             ("↑/↓", "scroll"),
             ("enter", "open"),
+            ("space", "fold"),
+            ("t", "thinking"),
             ("/", "filter"),
             ("esc", "sessions"),
             ("tab", "pane"),
@@ -329,6 +331,8 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         label_value("/", "filter old sessions (or Activity in Activity)"),
         label_value("tab / l", "next pane"),
         label_value("shift-tab", "previous pane"),
+        label_value("space", "fold or unfold a turn in Activity"),
+        label_value("t", "show or hide thinking in Activity"),
         label_value("1 - 3", "Detail / Activity / Agents"),
         label_value("s", "cycle sort order"),
         label_value("r", "refresh now"),

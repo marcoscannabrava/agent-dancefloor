@@ -363,6 +363,7 @@ fn parse_rollout_record(path: &Path) -> Result<ParsedRollout> {
             }
         }
         if kind == "response_item" {
+            let ts_ms = crate::trajectory::parse_ts(v.get("timestamp"));
             let p = v.get("payload").unwrap_or(&Value::Null);
             if p.get("type").and_then(Value::as_str) == Some("message")
                 && p.get("role").and_then(Value::as_str) == Some("user")
@@ -381,13 +382,13 @@ fn parse_rollout_record(path: &Path) -> Result<ParsedRollout> {
                 if let Some(text) = &text {
                     detail
                         .activity
-                        .record_trace(Trace::text(TraceKind::Prompt, text));
+                        .record_trace(Trace::text(TraceKind::Prompt, text).with_ts(ts_ms));
                 }
                 if text.is_some() {
                     detail.last_prompt = text;
                 }
             }
-            record_item_trace(p, &mut detail);
+            record_item_trace(p, ts_ms, &mut detail);
         }
         if kind == "event_msg"
             && v.pointer("/payload/type").and_then(Value::as_str) == Some("token_count")
@@ -428,30 +429,37 @@ fn parse_rollout_record(path: &Path) -> Result<ParsedRollout> {
 
 /// Replies, reasoning, tool calls, and tool output. Reasoning comes from the
 /// item summary; the `agent_reasoning` event repeats it, so it is skipped.
-fn record_item_trace(p: &Value, detail: &mut Detail) {
+fn record_item_trace(p: &Value, ts_ms: Option<i64>, detail: &mut Detail) {
     let trace = match p.get("type").and_then(Value::as_str) {
         Some("message") if p.get("role").and_then(Value::as_str) == Some("assistant") => {
             Trace::text(
                 TraceKind::Reply,
                 &text_parts(p.get("content"), &["output_text"]),
             )
+            .with_ts(ts_ms)
         }
         // Encrypted reasoning has no summary and gives an empty trace.
         Some("reasoning") => Trace::text(
             TraceKind::Thinking,
             &text_parts(p.get("summary"), &["summary_text"]),
-        ),
-        Some("function_call" | "custom_tool_call") => Trace::tool(
-            p.get("name").and_then(Value::as_str).unwrap_or("tool"),
-            "",
-            p.get("arguments")
-                .or_else(|| p.get("input"))
-                .map(|value| match value {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                })
-                .unwrap_or_default(),
-        ),
+        )
+        .with_ts(ts_ms),
+        Some("function_call" | "custom_tool_call") => {
+            let call_id = p.get("call_id").and_then(Value::as_str).map(str::to_string);
+            Trace::tool(
+                p.get("name").and_then(Value::as_str).unwrap_or("tool"),
+                "",
+                p.get("arguments")
+                    .or_else(|| p.get("input"))
+                    .map(|value| match value {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    })
+                    .unwrap_or_default(),
+            )
+            .with_ts(ts_ms)
+            .with_call_id(call_id)
+        }
         Some("function_call_output" | "custom_tool_call_output") => {
             let output = p.get("output");
             // A plain call's output is a string or `{"output": "..."}`.
@@ -463,7 +471,16 @@ fn record_item_trace(p: &Value, detail: &mut Detail) {
                     .to_owned(),
                 other => text_parts(other, &["input_text", "output_text", "text"]),
             };
-            Trace::text(TraceKind::Result, &text)
+            let call_id = p.get("call_id").and_then(Value::as_str);
+            let is_error = output
+                .and_then(|o| o.pointer("/metadata/exit_code"))
+                .and_then(Value::as_i64)
+                .is_some_and(|code| code != 0)
+                || p.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+            detail
+                .activity
+                .record_tool_result(call_id, &text, is_error, ts_ms);
+            return;
         }
         _ => return,
     };

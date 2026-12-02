@@ -233,11 +233,11 @@ pub(crate) fn active_path(entries: &[Value]) -> Vec<&Value> {
 }
 
 /// One assistant part as a trace.
-fn assistant_trace(part: &Value) -> Option<Trace> {
+fn assistant_trace(part: &Value, ts_ms: Option<i64>) -> Option<Trace> {
     let text = |key: &str| part.get(key).and_then(Value::as_str).unwrap_or("");
     Some(match part.get("type").and_then(Value::as_str)? {
-        "thinking" => Trace::text(TraceKind::Thinking, text("thinking")),
-        "text" => Trace::text(TraceKind::Reply, text("text")),
+        "thinking" => Trace::text(TraceKind::Thinking, text("thinking")).with_ts(ts_ms),
+        "text" => Trace::text(TraceKind::Reply, text("text")).with_ts(ts_ms),
         "toolCall" => {
             let args = part.get("arguments");
             // A bash call reads best as its command.
@@ -247,7 +247,10 @@ fn assistant_trace(part: &Value) -> Option<Trace> {
                 .map(str::to_owned)
                 .or_else(|| args.map(Value::to_string))
                 .unwrap_or_default();
+            let call_id = part.get("id").and_then(Value::as_str).map(str::to_string);
             Trace::tool(text("name"), "", shown)
+                .with_ts(ts_ms)
+                .with_call_id(call_id)
         }
         _ => return None,
     })
@@ -297,6 +300,8 @@ fn parse_session_record(path: &Path) -> Result<ParsedSession> {
                     .map(str::to_owned);
             }
             "message" => {
+                let ts_ms = crate::trajectory::parse_ts(v.get("timestamp"))
+                    .or_else(|| v.pointer("/message/timestamp").and_then(Value::as_i64));
                 let message = v.get("message").unwrap_or(&Value::Null);
                 match message.get("role").and_then(Value::as_str).unwrap_or("") {
                     "user" => {
@@ -304,7 +309,7 @@ fn parse_session_record(path: &Path) -> Result<ParsedSession> {
                         if let Some(text) = &detail.last_prompt {
                             detail
                                 .activity
-                                .record_trace(Trace::text(TraceKind::Prompt, text));
+                                .record_trace(Trace::text(TraceKind::Prompt, text).with_ts(ts_ms));
                         }
                     }
                     "toolResult" => {
@@ -312,9 +317,14 @@ fn parse_session_record(path: &Path) -> Result<ParsedSession> {
                             .get("content")
                             .and_then(text_content)
                             .unwrap_or_default();
+                        let call_id = message.get("toolCallId").and_then(Value::as_str);
+                        let is_error = message
+                            .get("isError")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         detail
                             .activity
-                            .record_trace(Trace::text(TraceKind::Result, &text));
+                            .record_tool_result(call_id, &text, is_error, ts_ms);
                     }
                     "assistant" => {
                         detail.model = message
@@ -340,7 +350,7 @@ fn parse_session_record(path: &Path) -> Result<ParsedSession> {
                         }
                         if let Some(content) = message.get("content").and_then(Value::as_array) {
                             for part in content {
-                                if let Some(trace) = assistant_trace(part) {
+                                if let Some(trace) = assistant_trace(part, ts_ms) {
                                     detail.activity.record_trace(trace);
                                 }
                             }

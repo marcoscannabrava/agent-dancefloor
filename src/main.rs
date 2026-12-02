@@ -210,6 +210,12 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
                 app.refresh_history();
             }
         }
+        KeyCode::Char('t') if app.focus == Focus::Pane && app.tab == Tab::Activity => {
+            app.toggle_thinking()
+        }
+        KeyCode::Char(' ') if app.focus == Focus::Pane && app.tab == Tab::Activity => {
+            app.toggle_turn_fold()
+        }
         KeyCode::Char('?') => app.show_help = true,
         KeyCode::Char('/') => app.start_search(),
         _ => {}

@@ -260,6 +260,18 @@ pub struct Trace {
     pub name: String,
     pub summary: String,
     pub text: String,
+    /// Provider call identifier used to pair a tool call with its result.
+    pub call_id: Option<String>,
+    /// Timestamp in epoch milliseconds, when recorded in the log.
+    pub ts_ms: Option<i64>,
+    /// Elapsed milliseconds (e.g. tool call to tool result).
+    pub duration_ms: Option<u64>,
+    /// True when a tool call returned an error.
+    pub is_error: bool,
+    /// True when a tool call has not yet received a matching result.
+    pub pending: bool,
+    /// Paired tool output text (stdout/stderr), kept for the preview and popup.
+    pub result_text: String,
 }
 
 impl Trace {
@@ -273,6 +285,12 @@ impl Trace {
             name: name.into(),
             summary: summary.into(),
             text: cap_text(&text.into()),
+            call_id: None,
+            ts_ms: None,
+            duration_ms: None,
+            is_error: false,
+            pending: false,
+            result_text: String::new(),
         }
     }
 
@@ -283,7 +301,24 @@ impl Trace {
             name: String::new(),
             summary: String::new(),
             text: cap_text(text.trim()),
+            call_id: None,
+            ts_ms: None,
+            duration_ms: None,
+            is_error: false,
+            pending: false,
+            result_text: String::new(),
         }
+    }
+
+    pub fn with_ts(mut self, ts_ms: Option<i64>) -> Self {
+        self.ts_ms = ts_ms;
+        self
+    }
+
+    pub fn with_call_id(mut self, call_id: Option<String>) -> Self {
+        self.pending = call_id.is_some();
+        self.call_id = call_id;
+        self
     }
 }
 
@@ -344,6 +379,38 @@ impl Activity {
         if self.trace.len() > TRACE_MAX {
             self.trace.remove(0);
         }
+    }
+
+    /// Pair a tool result onto its matching tool call when `call_id` matches;
+    /// otherwise fall back to recording a standalone Result trace.
+    pub fn record_tool_result(
+        &mut self,
+        call_id: Option<&str>,
+        text: &str,
+        is_error: bool,
+        ts_ms: Option<i64>,
+    ) {
+        if let Some(id) = call_id {
+            if let Some(tool) = self
+                .trace
+                .iter_mut()
+                .rev()
+                .find(|t| t.kind == TraceKind::Tool && t.call_id.as_deref() == Some(id))
+            {
+                tool.pending = false;
+                tool.is_error = is_error;
+                tool.result_text = cap_text(text.trim());
+                if let (Some(start), Some(end)) = (tool.ts_ms, ts_ms) {
+                    if end >= start {
+                        tool.duration_ms = Some((end - start) as u64);
+                    }
+                }
+                return;
+            }
+        }
+        let mut trace = Trace::text(TraceKind::Result, text).with_ts(ts_ms);
+        trace.is_error = is_error;
+        self.record_trace(trace);
     }
 }
 
@@ -619,6 +686,17 @@ pub fn duration_short(secs: u64) -> String {
         format!("{}m{}s", secs / MINUTE, secs % MINUTE)
     } else {
         format!("{}s", secs)
+    }
+}
+
+/// Sub-second-aware duration for waterfall steps: `18ms`, `4.2s`, `12s`, `1m12s`.
+pub fn duration_ms_short(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms}ms")
+    } else if ms < 10_000 {
+        format!("{:.1}s", ms as f64 / 1_000.0)
+    } else {
+        duration_short(ms / 1_000)
     }
 }
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::digest::Step;
 use crate::history::{self, ClosedSession};
-use crate::model::{ClientKind, Limits, Session, SessionKey, Subagent, Trace};
+use crate::model::{ClientKind, Limits, Session, SessionKey, Subagent, Trace, TraceKind};
 use crate::filter::Filter;
 use crate::{clipboard, digest, explorer, process, providers, settings, subagents, summary, transcript};
 
@@ -52,7 +52,18 @@ pub enum Focus {
     SessionFilter,
 }
 
-/// One subagent's conversation, open on screen.
+/// One turn in the Activity waterfall: an optional prompt header followed by
+/// its chronological steps (tool calls, replies, and optionally thinking).
+pub struct TurnGroup<'a> {
+    /// 1-based turn number, or 0 for steps before the first prompt in a truncated tail.
+    pub number: usize,
+    pub prompt: Option<&'a Trace>,
+    pub steps: Vec<&'a Trace>,
+    pub tool_calls: usize,
+    pub errors: usize,
+    pub duration_ms: Option<u64>,
+    pub max_step_ms: u64,
+}
 pub struct Thread {
     pub title: String,
     pub path: PathBuf,
@@ -124,6 +135,10 @@ pub struct App {
     pub agent_cursor: usize,
     /// The Activity filter query, as typed.
     pub trace_filter: String,
+    /// Whether thinking traces are shown in the Activity waterfall (toggled with `t`).
+    pub show_thinking: bool,
+    /// Turn numbers currently collapsed in the Activity waterfall (toggled with `space`).
+    pub collapsed_turns: HashSet<usize>,
     /// When true, the Sessions pane shows closed sessions instead of live ones.
     pub history_mode: bool,
     /// Closed sessions discovered on disk, newest first.
@@ -172,6 +187,8 @@ impl App {
             trace_cursor: 0,
             agent_cursor: 0,
             trace_filter: String::new(),
+            show_thinking: false,
+            collapsed_turns: HashSet::new(),
             history_mode: false,
             history: Vec::new(),
             history_filter: String::new(),
@@ -339,6 +356,7 @@ impl App {
             self.history_cursor = (self.history_cursor + 1) % len;
             self.trace_cursor = 0;
             self.agent_cursor = 0;
+            self.collapsed_turns.clear();
             self.hydrate_selected_history();
             return;
         }
@@ -348,6 +366,7 @@ impl App {
         self.selected = (self.selected + 1) % self.sessions.len();
         self.trace_cursor = 0;
         self.agent_cursor = 0;
+        self.collapsed_turns.clear();
     }
 
     pub fn select_previous(&mut self) {
@@ -363,6 +382,7 @@ impl App {
             };
             self.trace_cursor = 0;
             self.agent_cursor = 0;
+            self.collapsed_turns.clear();
             self.hydrate_selected_history();
             return;
         }
@@ -376,6 +396,7 @@ impl App {
         };
         self.trace_cursor = 0;
         self.agent_cursor = 0;
+        self.collapsed_turns.clear();
     }
 
     /// Context-sensitive `/`: filter Activity when focused on the Activity pane,
@@ -495,14 +516,147 @@ impl App {
             .unwrap_or(&[])
     }
 
-    /// The traces the filter keeps, newest first.
+    /// Turns for the Activity waterfall: newest turn first, steps chronological inside each turn.
+    pub fn activity_turns(&self) -> Vec<TurnGroup<'_>> {
+        let mut turns: Vec<TurnGroup<'_>> = Vec::new();
+        let mut next_turn = 1usize;
+
+        for trace in self.all_trace() {
+            if trace.kind == TraceKind::Prompt {
+                turns.push(TurnGroup {
+                    number: next_turn,
+                    prompt: Some(trace),
+                    steps: Vec::new(),
+                    tool_calls: 0,
+                    errors: 0,
+                    duration_ms: None,
+                    max_step_ms: 0,
+                });
+                next_turn += 1;
+                continue;
+            }
+            if trace.kind == TraceKind::Result {
+                continue;
+            }
+            if trace.kind == TraceKind::Thinking && !self.show_thinking {
+                continue;
+            }
+            if turns.is_empty() {
+                turns.push(TurnGroup {
+                    number: 0,
+                    prompt: None,
+                    steps: Vec::new(),
+                    tool_calls: 0,
+                    errors: 0,
+                    duration_ms: None,
+                    max_step_ms: 0,
+                });
+            }
+            let turn = turns.last_mut().expect("turn exists");
+            if trace.kind == TraceKind::Tool {
+                turn.tool_calls += 1;
+                if trace.is_error {
+                    turn.errors += 1;
+                }
+            }
+            if let Some(ms) = trace.duration_ms {
+                turn.max_step_ms = turn.max_step_ms.max(ms);
+            }
+            turn.steps.push(trace);
+        }
+
+        for turn in &mut turns {
+            let mut min_ts: Option<i64> = turn.prompt.and_then(|p| p.ts_ms);
+            let mut max_ts: Option<i64> = min_ts;
+            let mut tool_sum: u64 = 0;
+            let mut any_tool_dur = false;
+            for step in &turn.steps {
+                if let Some(ts) = step.ts_ms {
+                    min_ts = Some(min_ts.map_or(ts, |m| m.min(ts)));
+                    let end = ts + step.duration_ms.unwrap_or(0) as i64;
+                    max_ts = Some(max_ts.map_or(end, |m| m.max(end)));
+                }
+                if let Some(ms) = step.duration_ms {
+                    tool_sum = tool_sum.saturating_add(ms);
+                    any_tool_dur = true;
+                }
+            }
+            turn.duration_ms = match (min_ts, max_ts) {
+                (Some(start), Some(end)) if end > start => Some((end - start) as u64),
+                _ if any_tool_dur => Some(tool_sum),
+                _ => None,
+            };
+        }
+
+        turns.reverse();
+        turns
+    }
+
+    /// True when the Activity pane is showing a flat filtered list instead of the waterfall.
+    pub fn is_filtering_activity(&self) -> bool {
+        self.focus == Focus::Filter || !self.trace_filter.is_empty()
+    }
+
+    /// The traces currently shown on screen, in display order.
     pub fn visible_trace(&self) -> Vec<&Trace> {
-        let filter = Filter::parse(&self.trace_filter);
-        self.all_trace()
-            .iter()
-            .rev()
-            .filter(|trace| filter.matches(trace))
-            .collect()
+        if self.is_filtering_activity() {
+            let filter = Filter::parse(&self.trace_filter);
+            return self
+                .all_trace()
+                .iter()
+                .rev()
+                .filter(|trace| filter.matches(trace))
+                .collect();
+        }
+        let mut out = Vec::new();
+        for turn in self.activity_turns() {
+            if let Some(prompt) = turn.prompt {
+                out.push(prompt);
+            }
+            if !self.collapsed_turns.contains(&turn.number) {
+                out.extend(turn.steps);
+            }
+        }
+        out
+    }
+
+    pub fn toggle_thinking(&mut self) {
+        self.show_thinking = !self.show_thinking;
+        self.trace_cursor = self
+            .trace_cursor
+            .min(self.visible_trace().len().saturating_sub(1));
+    }
+
+    /// Collapse or expand the turn under the cursor.
+    pub fn toggle_turn_fold(&mut self) {
+        if self.is_filtering_activity() {
+            return;
+        }
+        let mut idx = 0usize;
+        let mut target: Option<(usize, usize)> = None;
+        for turn in self.activity_turns() {
+            let header_idx = idx;
+            let mut end_idx = idx;
+            if turn.prompt.is_some() {
+                end_idx += 1;
+            }
+            if !self.collapsed_turns.contains(&turn.number) {
+                end_idx += turn.steps.len();
+            }
+            if self.trace_cursor >= idx && self.trace_cursor < end_idx {
+                if turn.prompt.is_some() {
+                    target = Some((turn.number, header_idx));
+                }
+                break;
+            }
+            idx = end_idx;
+        }
+        if let Some((turn_number, header_idx)) = target {
+            if !self.collapsed_turns.remove(&turn_number) {
+                self.collapsed_turns.insert(turn_number);
+                self.trace_cursor = header_idx;
+            }
+        }
     }
 
     pub fn selected_trace(&self) -> Option<&Trace> {

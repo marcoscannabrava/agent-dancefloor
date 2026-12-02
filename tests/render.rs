@@ -201,36 +201,32 @@ fn focusing_the_pane_scrolls_the_list_under_the_cursor() {
     app.tab = Tab::Activity;
 
     let screen = render(&app, 140, 24);
-    assert!(screen.contains("trace  200"), "count missing:\n{screen}");
+    assert!(screen.contains("200 calls"), "count missing:\n{screen}");
     assert!(
         screen.contains("enter to browse"),
         "hint missing:\n{screen}"
     );
     assert!(
-        screen.contains("step 199"),
-        "newest call missing:\n{screen}"
+        screen.contains("step 0"),
+        "first call missing:\n{screen}"
     );
 
     // Taller, because the focused pane gives rows to the preview.
     app.focus = Focus::Pane;
     let screen = render(&app, 140, 32);
     assert!(screen.contains("1 of 200"), "position missing:\n{screen}");
-    assert!(
-        screen.contains("Next: run the tests"),
-        "recap gone:\n{screen}"
-    );
 
     for _ in 0..80 {
         app.select_next_trace();
     }
     let screen = render(&app, 140, 32);
-    // The readout is pinned, so it survives the scroll that took the recap.
+    // The readout is pinned, so it survives scrolling.
     assert!(screen.contains("81 of 200"), "position missing:\n{screen}");
+    assert!(screen.contains("step 80"), "cursor row missing:\n{screen}");
     assert!(
-        !screen.contains("Next: run the tests"),
-        "header did not scroll away:\n{screen}"
+        !screen.contains("step 0 "),
+        "top row did not scroll away:\n{screen}"
     );
-    assert!(screen.contains("step 119"), "cursor row missing:\n{screen}");
 }
 
 /// Browsing the trace shows the full text, newlines kept, at the bottom.
@@ -243,7 +239,17 @@ fn the_focused_trace_previews_at_the_bottom() {
     )];
     let mut app = app_with(vec![session]);
     app.tab = Tab::Activity;
+    app.focus = Focus::Pane;
 
+    // Thinking is hidden by default until toggled with `t`.
+    let hidden = render(&app, 120, 30);
+    assert!(
+        hidden.contains("press t to show"),
+        "thinking hidden hint missing:\n{hidden}"
+    );
+
+    app.toggle_thinking();
+    app.focus = Focus::Sessions;
     let screen = render(&app, 120, 30);
     assert!(
         !screen.contains(" thinking ─"),
@@ -273,19 +279,19 @@ fn the_cursor_row_is_drawn_as_a_selected_row() {
     app.tab = Tab::Activity;
 
     assert!(
-        selection_bg(&app, "step 39").is_none(),
+        selection_bg(&app, "step 0").is_none(),
         "unfocused pane must not draw a cursor"
     );
 
     app.focus = Focus::Pane;
-    assert_eq!(selection_bg(&app, "step 39"), Some(Color::Indexed(238)));
+    assert_eq!(selection_bg(&app, "step 0"), Some(Color::Indexed(238)));
     assert!(
-        selection_bg(&app, "step 38").is_none(),
+        selection_bg(&app, "step 1").is_none(),
         "only the cursor row is selected"
     );
 
     app.select_next_trace();
-    assert_eq!(selection_bg(&app, "step 38"), Some(Color::Indexed(238)));
+    assert_eq!(selection_bg(&app, "step 1"), Some(Color::Indexed(238)));
 }
 
 /// The background of the row holding `needle`, or None when it is the default.
@@ -489,41 +495,68 @@ fn a_long_window_is_believed_before_usage_proves_it() {
     );
 }
 
-/// The pane has to carry a session with no recap, which is most of them.
+/// The Activity waterfall groups steps by turn (newest turn first, chronological
+/// inside each turn), drops noisy metadata (`driving`, `last turn`, `recap`),
+/// pairs tool results onto calls, and supports folding turns.
 #[test]
-fn the_activity_pane_shows_the_live_stream() {
-    let mut app = app_with(vec![populated_session()]);
+fn the_activity_pane_shows_the_waterfall() {
+    let mut session = populated_session();
+    let mut read_call = Trace::tool("Read", "", "/repo/src/auth.rs")
+        .with_ts(Some(1_000))
+        .with_call_id(Some("c1".into()));
+    read_call.duration_ms = Some(25);
+    read_call.pending = false;
+    read_call.result_text = "fn auth() {}".into();
+
+    let mut bash_call = Trace::tool("Bash", "Run auth tests", "cargo test auth")
+        .with_ts(Some(1_100))
+        .with_call_id(Some("c2".into()));
+    bash_call.duration_ms = Some(4_200);
+    bash_call.pending = false;
+    bash_call.is_error = true;
+    bash_call.result_text = "assertion failed".into();
+
+    session.detail.activity.trace = vec![
+        Trace::text(TraceKind::Prompt, "First turn prompt").with_ts(Some(100)),
+        Trace::tool("Grep", "", "login").with_ts(Some(200)),
+        Trace::text(TraceKind::Prompt, "Fix the auth bug").with_ts(Some(900)),
+        read_call,
+        bash_call,
+        Trace::text(TraceKind::Reply, "Found the failure.").with_ts(Some(5_400)),
+    ];
+
+    let mut app = app_with(vec![session]);
     app.tab = Tab::Activity;
 
     let screen = render(&app, 140, 40);
-    assert!(
-        screen.contains("Next: run the tests"),
-        "recap missing:\n{screen}"
-    );
-    assert!(
-        screen.contains("pstack:poteto-mode"),
-        "driver missing:\n{screen}"
-    );
-    assert!(screen.contains("135 messages"), "turn missing:\n{screen}");
-    // Newest first, so the Bash call sits above the Edit that preceded it.
-    let bash = screen.find("Run the test suite").expect("bash call");
-    let edit = screen.find("Edit ").expect("edit call");
-    assert!(bash < edit, "tools not newest first:\n{screen}");
-    // The edited file is shown relative to the session's own directory.
-    assert!(
-        screen.contains("src/ui/activity.rs"),
-        "file missing:\n{screen}"
-    );
+    // Clutter removed.
+    assert!(!screen.contains("driving"), "driving should be removed:\n{screen}");
+    assert!(!screen.contains("last turn"), "last turn should be removed:\n{screen}");
+    assert!(!screen.contains("Next: run the tests"), "recap should be removed:\n{screen}");
 
-    let mut bare = populated_session();
-    bare.detail.activity.recap = None;
-    let mut app = app_with(vec![bare]);
-    app.tab = Tab::Activity;
-    let screen = render(&app, 140, 40);
-    assert!(
-        screen.contains("Run the test suite"),
-        "pane empty without a recap:\n{screen}"
-    );
+    // Newest turn first, chronological inside each turn.
+    let t2 = screen.find("T2").expect("T2 missing");
+    let read_pos = screen.find("Read").expect("Read missing");
+    let bash_pos = screen.find("Run auth tests").expect("Bash missing");
+    let reply_pos = screen.find("Found the failure.").expect("Reply missing");
+    let t1 = screen.find("T1").expect("T1 missing");
+    assert!(t2 < read_pos && read_pos < bash_pos && bash_pos < reply_pos && reply_pos < t1);
+    assert!(screen.contains("1✗"), "error badge missing:\n{screen}");
+    assert!(screen.contains("4.2s"), "duration missing:\n{screen}");
+
+    // Focusing and folding T2 hides its children.
+    app.focus = Focus::Pane;
+    app.toggle_turn_fold();
+    let folded = render(&app, 140, 40);
+    assert!(folded.contains("▸ T2"), "folded chevron missing:\n{folded}");
+    assert!(!folded.contains("Run auth tests"), "folded children still visible:\n{folded}");
+
+    // Unfolding brings them back, and selecting Bash shows its paired error result in preview.
+    app.toggle_turn_fold();
+    app.select_next_trace(); // Read
+    app.select_next_trace(); // Bash
+    let preview = render(&app, 140, 40);
+    assert!(preview.contains("assertion failed"), "paired tool result missing:\n{preview}");
 }
 
 #[test]

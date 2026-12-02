@@ -250,7 +250,8 @@ fn parse_assistant(entry: &Value, detail: &mut Detail) {
     // Every line of a turn carries the same attribution, and a turn that no
     // skill drives carries none, so the newest line is always the right answer.
     detail.activity.driver = read_driver(entry);
-    record_assistant_traces(message, detail);
+    let ts_ms = crate::trajectory::parse_ts(entry.get("timestamp"));
+    record_assistant_traces(message, ts_ms, detail);
 
     if let Some(effort) = entry.get("effort").and_then(Value::as_str) {
         detail.effort = Some(effort.to_string());
@@ -321,20 +322,23 @@ const TOOL_DETAIL_KEYS: [&str; 7] = [
 ];
 
 /// Thinking, replies, and tool calls, in block order.
-fn record_assistant_traces(message: &Value, detail: &mut Detail) {
+fn record_assistant_traces(message: &Value, ts_ms: Option<i64>, detail: &mut Detail) {
     let Some(blocks) = message.get("content").and_then(Value::as_array) else {
         return;
     };
     for block in blocks {
         let text = |key: &str| block.get(key).and_then(Value::as_str).unwrap_or("");
         let trace = match block.get("type").and_then(Value::as_str) {
-            Some("thinking") => Trace::text(TraceKind::Thinking, text("thinking")),
-            Some("text") => Trace::text(TraceKind::Reply, text("text")),
+            Some("thinking") => Trace::text(TraceKind::Thinking, text("thinking")).with_ts(ts_ms),
+            Some("text") => Trace::text(TraceKind::Reply, text("text")).with_ts(ts_ms),
             Some("tool_use") => {
                 let Some(name) = block.get("name").and_then(Value::as_str) else {
                     continue;
                 };
+                let call_id = block.get("id").and_then(Value::as_str).map(str::to_string);
                 tool_trace(name, block.get("input"))
+                    .with_ts(ts_ms)
+                    .with_call_id(call_id)
             }
             _ => continue,
         };
@@ -361,10 +365,11 @@ fn tool_trace(name: &str, input: Option<&Value>) -> Trace {
 
 /// A typed prompt, or the results of tool calls.
 fn record_user_traces(entry: &Value, detail: &mut Detail) {
+    let ts_ms = crate::trajectory::parse_ts(entry.get("timestamp"));
     if let Some(text) = user_prompt_text(entry) {
         detail
             .activity
-            .record_trace(Trace::text(TraceKind::Prompt, &text));
+            .record_trace(Trace::text(TraceKind::Prompt, &text).with_ts(ts_ms));
         return;
     }
     let Some(blocks) = entry.pointer("/message/content").and_then(Value::as_array) else {
@@ -373,9 +378,14 @@ fn record_user_traces(entry: &Value, detail: &mut Detail) {
     for block in blocks {
         if block.get("type").and_then(Value::as_str) == Some("tool_result") {
             let text = block.get("content").map(block_text).unwrap_or_default();
+            let call_id = block.get("tool_use_id").and_then(Value::as_str);
+            let is_error = block
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             detail
                 .activity
-                .record_trace(Trace::text(TraceKind::Result, &text));
+                .record_tool_result(call_id, &text, is_error, ts_ms);
         }
     }
 }

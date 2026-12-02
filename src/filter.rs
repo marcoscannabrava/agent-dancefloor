@@ -48,6 +48,7 @@ impl Filter {
         self.types.iter().any(|wanted| {
             kind.starts_with(wanted.as_str())
                 || (trace.kind == TraceKind::Tool && name.starts_with(wanted.as_str()))
+                || (trace.is_error && "error".starts_with(wanted.as_str()))
         })
     }
 
@@ -55,7 +56,11 @@ impl Filter {
         if self.words.is_empty() {
             return true;
         }
-        let haystack = format!("{} {} {}", trace.name, trace.summary, trace.text).to_lowercase();
+        let haystack = format!(
+            "{} {} {} {}",
+            trace.name, trace.summary, trace.text, trace.result_text
+        )
+        .to_lowercase();
         self.words.iter().all(|word| haystack.contains(word.as_str()))
     }
 }
@@ -73,6 +78,9 @@ pub fn type_names(traces: &[Trace]) -> Vec<String> {
         if traces.iter().any(|trace| trace.kind == kind) {
             names.push(kind.label().to_string());
         }
+    }
+    if traces.iter().any(|trace| trace.is_error) {
+        names.push("error".to_string());
     }
     let mut tools: Vec<String> = traces
         .iter()
