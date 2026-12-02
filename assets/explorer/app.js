@@ -247,6 +247,11 @@ const S = {
   sel: null,
   collapsed: false,
   inspector: store.get('inspector', true),
+  tjLeft: store.get('tjLeft', 260),
+  tjRight: store.get('tjRight', 340),
+  wfLeft: store.get('wfLeftPx', 380),
+  wfInspW: store.get('wfInspW', 380),
+  wfInsp: store.get('wfInsp', true),
 };
 if (D.focus_agent && byId.has(D.focus_agent)) S.tab = 'trajectory';
 
@@ -289,14 +294,18 @@ function renderShell() {
       h('span', { class: 'chip client', text: D.client }),
       h('span', { class: 'title', title, text: title })),
     h('div', { class: 'tabs', role: 'tablist' },
-      tabBtn('overview', 'Overview', '1'), tabBtn('trajectory', 'Trajectory', '2')),
+      tabBtn('overview', 'Overview', '1'),
+      tabBtn('trajectory', 'Trajectory', '2'),
+      tabBtn('waterfall', 'Waterfall', '3')),
     h('button', { class: 'iconbtn', title: 'Theme', onclick: cycleTheme, text: 'Theme' }),
     h('button', { class: 'iconbtn', title: 'Keyboard shortcuts (?)', onclick: showHelp, text: '?' }));
   views.overview = h('main', { class: 'view', id: 'ov' });
   views.trajectory = h('main', { class: 'view', id: 'tj', style: { overflow: 'hidden' } });
-  app.append(top, views.overview, views.trajectory);
+  views.waterfall = h('main', { class: 'view', id: 'wf', style: { overflow: 'hidden' } });
+  app.append(top, views.overview, views.trajectory, views.waterfall);
   renderOverview();
   renderTrajectory();
+  renderWaterfall();
   setTab(S.tab);
 }
 function shortTitle() {
@@ -310,6 +319,8 @@ function setTab(id) {
   S.tab = id;
   for (const [k, v] of Object.entries(views)) v.hidden = k !== id;
   document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === id));
+  if (id === 'trajectory') requestAnimationFrame(drawRibbon);
+  if (id === 'waterfall') requestAnimationFrame(() => { drawWfMinimap(); updateWfBrush(); });
 }
 function cycleTheme() {
   const order = ['auto', 'light', 'dark'];
@@ -322,6 +333,45 @@ function applyTheme() {
   const t = store.get('theme', 'auto');
   if (t === 'auto') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', t);
+}
+
+// Draggable pane resizer (supports pixel or percentage splits, double-click to reset).
+function attachResizer(handle, opts) {
+  let startX = 0, startVal = 0;
+  handle.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    startX = e.clientX;
+    startVal = opts.get();
+    document.body.classList.add('resizing');
+    handle.classList.add('dragging');
+  });
+  handle.addEventListener('pointermove', e => {
+    if (!handle.classList.contains('dragging')) return;
+    const dx = e.clientX - startX;
+    const raw = opts.unit === '%'
+      ? startVal + (dx / Math.max(1, opts.container().clientWidth)) * 100
+      : startVal + (opts.reverse ? -dx : dx);
+    const val = Math.max(opts.min, Math.min(opts.max, raw));
+    opts.set(val);
+    if (opts.onDrag) opts.onDrag(val);
+  });
+  const end = e => {
+    if (!handle.classList.contains('dragging')) return;
+    handle.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    try { handle.releasePointerCapture(e.pointerId); } catch {}
+    if (opts.onEnd) opts.onEnd(opts.get());
+  };
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+  handle.addEventListener('dblclick', () => {
+    opts.set(opts.def);
+    if (opts.onDrag) opts.onDrag(opts.def);
+    if (opts.onEnd) opts.onEnd(opts.def);
+    toast('Pane width reset');
+  });
 }
 
 // ---------- Overview ----------
@@ -613,7 +663,10 @@ function ganttPanel() {
   const W = 1000, LH = 16;
   const ns = 'http://www.w3.org/2000/svg';
   const el = (tag, attrs) => { const e = document.createElementNS(ns, tag); for (const [k, val] of Object.entries(attrs)) e.setAttribute(k, val); return e; };
-  const p = h('section', { class: 'panel' }, h('h2', { text: 'Timeline' }));
+  const p = h('section', { class: 'panel' },
+    h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' } },
+      h('h2', { text: 'Timeline', style: { margin: 0 } }),
+      h('button', { class: 'linkbtn', text: 'Open Waterfall trace →', onclick: () => setTab('waterfall') })));
   const grid = h('div', { class: 'gantt' });
   const color = { model: 'var(--think)', tool: 'var(--tool)', error: 'var(--err)', prompt: 'var(--prompt)' };
   for (const { a, segs } of lanes.slice(0, 40)) {
@@ -657,13 +710,32 @@ function renderTrajectory() {
   const v = views.trajectory;
   v.innerHTML = '';
   tj.root = h('div', { class: 'tj' + (S.inspector ? '' : ' no-insp') });
+  tj.root.style.setProperty('--tj-left', S.tjLeft + 'px');
+  tj.root.style.setProperty('--tj-right', S.tjRight + 'px');
   tj.outline = h('nav', { class: 'outline' });
+  const outResizer = h('div', { class: 'resizer tj-out-resizer', title: 'Drag to resize outline (double-click to reset)' });
   tj.toolbar = h('div', { class: 'toolbar' });
   tj.ribbon = h('canvas', { class: 'ribbon', height: 14, title: 'Map of the steps. Click to jump.' });
   tj.stream = h('div', { class: 'stream', tabindex: -1 });
+  const inspResizer = h('div', { class: 'resizer tj-insp-resizer', title: 'Drag to resize inspector (double-click to reset)' });
   tj.insp = h('aside', { class: 'insp' });
-  tj.root.append(tj.outline, h('section', { class: 'stream-wrap' }, tj.toolbar, tj.ribbon, tj.stream), tj.insp);
+  tj.root.append(tj.outline, outResizer, h('section', { class: 'stream-wrap' }, tj.toolbar, tj.ribbon, tj.stream), inspResizer, tj.insp);
   v.append(tj.root);
+  attachResizer(outResizer, {
+    get: () => S.tjLeft,
+    set: val => { S.tjLeft = Math.round(val); tj.root.style.setProperty('--tj-left', S.tjLeft + 'px'); },
+    onDrag: () => drawRibbon(),
+    onEnd: val => store.set('tjLeft', Math.round(val)),
+    min: 160, max: 520, def: 260,
+  });
+  attachResizer(inspResizer, {
+    reverse: true,
+    get: () => S.tjRight,
+    set: val => { S.tjRight = Math.round(val); tj.root.style.setProperty('--tj-right', S.tjRight + 'px'); },
+    onDrag: () => drawRibbon(),
+    onEnd: val => store.set('tjRight', Math.round(val)),
+    min: 220, max: 680, def: 340,
+  });
   tj.ribbon.addEventListener('click', e => {
     const list = tj.visible || [];
     if (!list.length) return;
@@ -841,7 +913,10 @@ function drawRibbon() {
     if (k >= 0) { g.fillStyle = col('--accent'); g.fillRect(k * bw - 1, 0, Math.max(2, bw), 14); }
   }
 }
-addEventListener('resize', () => { if (S.tab === 'trajectory') drawRibbon(); });
+addEventListener('resize', () => {
+  if (S.tab === 'trajectory') drawRibbon();
+  if (S.tab === 'waterfall') { drawWfMinimap(); updateWfBrush(); }
+});
 
 // ---------- Cards ----------
 function card(s) {
@@ -1259,11 +1334,1153 @@ function viewMarkdown() {
   return head + '\n' + (tj.visible || []).map(stepMarkdown).join('\n\n');
 }
 
+// ---------- Waterfall trace view ----------
+const wf = {
+  root: null,
+  all: [],
+  byId: new Map(),
+  visible: [],
+  collapsed: new Set(),
+  sel: null,
+  kind: 'all', // all | model | tool | thinking | agent | error
+  q: '',
+  criticalOnly: false,
+  squeezeGaps: true,
+  viewStart: 0,
+  viewEnd: 1,
+  scale: null,
+  el: {},
+};
+
+function buildWaterfallTree() {
+  let seq = 0;
+  const uid = p => p + '-' + (++seq);
+  const attached = new Set();
+  const spawnMap = new Map();
+  for (const a of agents) {
+    if (a !== mainAgent && a.spawn_call) spawnMap.set(a.spawn_call, a);
+  }
+
+  // Fallback synthetic clock for steps missing timestamps.
+  let synth = totals.start ?? 0;
+  const fallbackTs = () => (synth += 100);
+
+  function makeSpan(props) {
+    return {
+      id: props.id || uid(props.kind),
+      parentId: null,
+      kind: props.kind,
+      toolKind: props.toolKind || null,
+      name: props.name || '',
+      subtitle: props.subtitle || '',
+      agentId: props.agentId || mainAgent.id,
+      step: props.step || null,
+      call: props.call || null,
+      part: props.part || null,
+      agentObj: props.agentObj || null,
+      start: props.start ?? null,
+      end: props.end ?? null,
+      ownStart: props.ownStart ?? props.start ?? null,
+      ownEnd: props.ownEnd ?? props.end ?? null,
+      dur: 0,
+      selfMs: 0,
+      error: !!props.error,
+      descendantErrors: 0,
+      descendantCount: 0,
+      tokens: props.tokens || null,
+      children: [],
+      depth: 0,
+      critical: false,
+      _search: '',
+    };
+  }
+  function addChild(parent, child) {
+    child.parentId = parent.id;
+    parent.children.push(child);
+    return child;
+  }
+
+  function buildAgentSpans(agent, container) {
+    attached.add(agent.id);
+    const hasTurns = agent.steps.some(s => s.kind === 'prompt') && agent.steps.some(s => s.turn > 0);
+    const turnSpans = new Map();
+    const getTurnParent = s => {
+      if (!hasTurns || !s.turn) return container;
+      let ts = turnSpans.get(s.turn);
+      if (!ts) {
+        const pr = agent.steps.find(x => x.kind === 'prompt' && x.turn === s.turn);
+        ts = makeSpan({
+          id: `turn-${agent.id}-${s.turn}`,
+          kind: 'turn',
+          name: `Turn ${s.turn}`,
+          subtitle: pr ? firstLine(pr.parts[0]?.text, 90) : '',
+          agentId: agent.id,
+          step: pr || s,
+          start: pr?.ts ?? s.ts,
+          end: pr?.ts ?? s.ts,
+        });
+        turnSpans.set(s.turn, ts);
+        addChild(container, ts);
+      }
+      return ts;
+    };
+
+    let ready = null;
+    for (const s of agent.steps) {
+      const parent = getTurnParent(s);
+      const ts = s.ts ?? fallbackTs();
+      if (s.kind === 'prompt') {
+        addChild(parent, makeSpan({
+          id: `step-${s.ref}`,
+          kind: 'prompt',
+          name: `Prompt · T${s.turn}`,
+          subtitle: firstLine(s.parts[0]?.text, 100),
+          agentId: agent.id,
+          step: s,
+          start: ts,
+          end: ts,
+        }));
+        ready = ts;
+        continue;
+      }
+      if (s.kind === 'system') {
+        addChild(parent, makeSpan({
+          id: `step-${s.ref}`,
+          kind: 'system',
+          name: s.label || 'System',
+          subtitle: firstLine(s.parts[0]?.text, 100),
+          agentId: agent.id,
+          step: s,
+          start: ts,
+          end: s.end_ts ?? ts,
+        }));
+        continue;
+      }
+
+      // Model step
+      const rawEnd = s.end_ts ?? ts;
+      const modelStart = ready != null && ts >= ready && ts - ready < 10 * 60000 ? Math.min(ready, ts) : ts;
+      const modelEnd = Math.max(rawEnd, modelStart + 1);
+      const textPart = s.parts.find(p => p.type === 'text');
+      const callCount = s.parts.filter(p => p.type === 'call').length;
+      const modelShort = (s.model || agent.model || '').replace(/^claude-/, '');
+      const u = s.usage;
+      const stepSpan = makeSpan({
+        id: `step-${s.ref}`,
+        kind: 'model',
+        name: `Step ${s.i}` + (modelShort ? ` · ${modelShort}` : ''),
+        subtitle: textPart ? firstLine(textPart.text, 80) : (callCount ? plural(callCount, 'tool call') : (s.stop || '')),
+        agentId: agent.id,
+        step: s,
+        start: modelStart,
+        end: modelEnd,
+        ownStart: modelStart,
+        ownEnd: modelEnd,
+        tokens: u ? { out: u.output, input: u.input, cacheRead: u.cache_read, cacheWrite: u.cache_write, thinking: u.thinking, peakCtx: ctx(u) } : null,
+      });
+      addChild(parent, stepSpan);
+      ready = modelEnd;
+
+      // Thinking & Tool call child spans
+      let thinkCursor = modelStart;
+      s.parts.forEach((p, idx) => {
+        if (p.type === 'thinking' && (p.ms > 0 || (!p.hidden && p.text && p.text.trim()))) {
+          const dur = p.ms || Math.min(600, Math.max(40, modelEnd - thinkCursor));
+          const t0 = thinkCursor;
+          const t1 = Math.min(modelEnd, t0 + dur);
+          addChild(stepSpan, makeSpan({
+            id: `think-${s.ref}-${idx}`,
+            kind: 'thinking',
+            name: 'Thinking',
+            subtitle: p.hidden ? '(hidden by client)' : firstLine(p.text, 90),
+            agentId: agent.id,
+            step: s,
+            part: p,
+            start: t0,
+            end: Math.max(t1, t0 + 1),
+          }));
+          thinkCursor = Math.max(thinkCursor, t1);
+        } else if (p.type === 'call') {
+          const r = p.result;
+          const tKind = toolKind(p.name);
+          let cStart = modelEnd;
+          let cEnd = r?.ts ?? (r?.ms != null ? modelEnd + r.ms : modelEnd + 1);
+          if (r?.ts != null && r?.ms != null) {
+            cStart = Math.max(modelStart, r.ts - r.ms);
+            cEnd = Math.max(r.ts, cStart + 1);
+          } else {
+            cEnd = Math.max(cEnd, cStart + (r?.ms || 1));
+          }
+          const callSpan = makeSpan({
+            id: `call-${s.ref}-${idx}`,
+            kind: 'tool',
+            toolKind: tKind,
+            name: shortName(p.name),
+            subtitle: p.summary || p.target || '',
+            agentId: agent.id,
+            step: s,
+            call: p,
+            start: cStart,
+            end: cEnd,
+            error: !!r?.error || !!r?.interrupted,
+          });
+          addChild(stepSpan, callSpan);
+          ready = Math.max(ready, cEnd);
+
+          // Attach spawned subagent under this tool call
+          const childAgent = (p.child && byId.get(p.child)) || (p.id && spawnMap.get(p.id));
+          if (childAgent && !attached.has(childAgent.id)) {
+            const subSpan = makeSpan({
+              id: `agent-${childAgent.id}`,
+              kind: 'agent',
+              name: childAgent.title || childAgent.id,
+              subtitle: [childAgent.agent_type, childAgent.model].filter(Boolean).join(' · '),
+              agentId: childAgent.id,
+              agentObj: childAgent,
+              start: childAgent.stats.start ?? cStart,
+              end: childAgent.stats.end ?? cEnd,
+            });
+            addChild(callSpan, subSpan);
+            buildAgentSpans(childAgent, subSpan);
+          }
+        }
+      });
+    }
+  }
+
+  const root = makeSpan({
+    id: 'root',
+    kind: 'session',
+    name: D.title || shortTitle(),
+    subtitle: [D.client, totals.models[0]].filter(Boolean).join(' · '),
+    agentId: mainAgent.id,
+    agentObj: mainAgent,
+    start: totals.start ?? 0,
+    end: totals.end ?? 1,
+  });
+  buildAgentSpans(mainAgent, root);
+
+  // Attach any unlinked subagents
+  for (const a of agents) {
+    if (attached.has(a.id)) continue;
+    const subSpan = makeSpan({
+      id: `agent-${a.id}`,
+      kind: 'agent',
+      name: a.title || a.id,
+      subtitle: [a.agent_type, a.model].filter(Boolean).join(' · '),
+      agentId: a.id,
+      agentObj: a,
+      start: a.stats.start ?? root.start,
+      end: a.stats.end ?? root.end,
+    });
+    addChild(root, subSpan);
+    buildAgentSpans(a, subSpan);
+  }
+
+  // Bottom-up aggregation: bounds, selfMs, errors, descendants, tokens, search text.
+  const all = [];
+  const map = new Map();
+  function finalize(sp, depth) {
+    sp.depth = depth;
+    all.push(sp);
+    map.set(sp.id, sp);
+    let minS = sp.start, maxE = sp.end;
+    let descCnt = 0, descErr = 0;
+    let aggTok = sp.tokens ? { ...sp.tokens } : null;
+    const intervals = [];
+
+    for (const c of sp.children) {
+      finalize(c, depth + 1);
+      if (c.start != null) minS = minS == null ? c.start : Math.min(minS, c.start);
+      if (c.end != null) maxE = maxE == null ? c.end : Math.max(maxE, c.end);
+      descCnt += 1 + c.descendantCount;
+      descErr += (c.error ? 1 : 0) + c.descendantErrors;
+      if (c.start != null && c.end != null && c.end > c.start) intervals.push([c.start, c.end]);
+      if (c.tokens && sp.kind !== 'model') {
+        if (!aggTok) aggTok = { out: 0, input: 0, cacheRead: 0, cacheWrite: 0, thinking: 0, peakCtx: 0 };
+        aggTok.out += c.tokens.out || 0;
+        aggTok.input += c.tokens.input || 0;
+        aggTok.cacheRead += c.tokens.cacheRead || 0;
+        aggTok.cacheWrite += c.tokens.cacheWrite || 0;
+        aggTok.thinking += c.tokens.thinking || 0;
+        aggTok.peakCtx = Math.max(aggTok.peakCtx, c.tokens.peakCtx || 0);
+      }
+    }
+
+    sp.start = minS ?? 0;
+    sp.end = Math.max(maxE ?? sp.start, sp.start);
+    sp.dur = sp.end - sp.start;
+    sp.descendantCount = descCnt;
+    sp.descendantErrors = descErr;
+    if (aggTok) sp.tokens = aggTok;
+
+    // Self time = span duration minus merged union of direct children intervals.
+    if (intervals.length && sp.dur > 0) {
+      intervals.sort((a, b) => a[0] - b[0]);
+      let covered = 0, curS = intervals[0][0], curE = intervals[0][1];
+      for (let i = 1; i < intervals.length; i++) {
+        const [a, b] = intervals[i];
+        if (a <= curE) curE = Math.max(curE, b);
+        else { covered += curE - curS; curS = a; curE = b; }
+      }
+      covered += curE - curS;
+      sp.selfMs = Math.max(0, sp.dur - covered);
+    } else {
+      sp.selfMs = sp.dur;
+    }
+
+    sp._search = [sp.name, sp.subtitle, sp.kind, sp.call?.target, sp.call?.result?.stderr, sp.step?.model].filter(Boolean).join(' ').toLowerCase();
+  }
+  finalize(root, 0);
+
+  // Critical path: trace blocking chain from root to deepest active bottleneck.
+  function markCritical(sp) {
+    sp.critical = true;
+    if (!sp.children.length) return;
+    const kids = sp.children.filter(c => c.dur > 0);
+    if (!kids.length) return;
+    // Pick child finishing closest to parent's end, then walk backwards through blocking predecessors.
+    const sorted = [...kids].sort((a, b) => b.end - a.end);
+    let cur = sorted[0];
+    const chain = [cur];
+    for (let guard = 0; guard < kids.length; guard++) {
+      let best = null;
+      for (const c of kids) {
+        if (c === cur || c.end > cur.start + 50) continue;
+        if (!best || c.end > best.end) best = c;
+      }
+      if (!best) break;
+      chain.push(best);
+      cur = best;
+    }
+    for (const c of chain) markCritical(c);
+  }
+  markCritical(root);
+
+  return { root, all, map };
+}
+
+function buildWfScale() {
+  const root = wf.root;
+  if (!root) return { toV: () => 0, fromV: () => 0, totalV: 1, gaps: [], start: 0, end: 1 };
+  const start = root.start, end = Math.max(root.end, start + 1);
+  if (!wf.squeezeGaps) {
+    const total = end - start;
+    return {
+      start, end, totalV: total, gaps: [],
+      toV: t => Math.max(0, Math.min(total, t - start)),
+      fromV: v => start + v,
+    };
+  }
+  const GAP_THRESHOLD = 15000;
+  const segs = [];
+  for (const sp of wf.all) {
+    if (sp.kind === 'model' || sp.kind === 'tool' || sp.kind === 'thinking') {
+      segs.push([sp.start, Math.max(sp.end, sp.start + 1)]);
+    } else if (sp.kind === 'prompt' || sp.kind === 'system') {
+      segs.push([sp.start, sp.start + 1]);
+    }
+  }
+  if (!segs.length) segs.push([start, end]);
+  segs.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const [a, b] of segs) {
+    const last = merged[merged.length - 1];
+    if (last && a <= last[1] + GAP_THRESHOLD) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  const activeTotal = merged.reduce((sum, [a, b]) => sum + (b - a), 0) || 1;
+  const gapSlot = Math.max(activeTotal * 0.028, 1200);
+  let v = 0;
+  const blocks = [];
+  const gaps = [];
+  for (let k = 0; k < merged.length; k++) {
+    const [a, b] = merged[k];
+    blocks.push({ a, b, v });
+    v += b - a;
+    if (k < merged.length - 1) {
+      const nextA = merged[k + 1][0];
+      gaps.push({ v0: v, v1: v + gapSlot, a: b, b: nextA, realMs: nextA - b });
+      v += gapSlot;
+    }
+  }
+  const totalV = v || 1;
+  const toV = t => {
+    if (t <= blocks[0].a) return 0;
+    let lo = 0, hi = blocks.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (blocks[mid].a <= t) lo = mid; else hi = mid - 1; }
+    const m = blocks[lo];
+    if (t <= m.b) return m.v + (t - m.a);
+    const g = gaps[lo];
+    if (!g) return totalV;
+    const frac = Math.min(1, (t - g.a) / Math.max(1, g.b - g.a));
+    return g.v0 + frac * (g.v1 - g.v0);
+  };
+  const fromV = vx => {
+    if (vx <= 0) return blocks[0].a;
+    if (vx >= totalV) return blocks[blocks.length - 1].b;
+    for (let k = 0; k < blocks.length; k++) {
+      const m = blocks[k];
+      const mEnd = m.v + (m.b - m.a);
+      if (vx <= mEnd) return m.a + (vx - m.v);
+      const g = gaps[k];
+      if (g && vx <= g.v1) return g.a + ((vx - g.v0) / Math.max(1, g.v1 - g.v0)) * (g.b - g.a);
+    }
+    return end;
+  };
+  return { start, end, totalV, gaps, toV, fromV };
+}
+
+function renderWaterfall() {
+  const v = views.waterfall;
+  v.innerHTML = '';
+  const built = buildWaterfallTree();
+  wf.root = built.root;
+  wf.all = built.all;
+  wf.byId = built.map;
+  wf.sel = wf.root;
+  // Auto-collapse thinking spans if trace is large so it stays scannable on first load.
+  wf.collapsed.clear();
+  if (wf.all.length > 350) {
+    for (const sp of wf.all) {
+      if (sp.kind === 'agent' || (sp.kind === 'model' && sp.children.length > 4)) wf.collapsed.add(sp.id);
+    }
+  }
+  wf.scale = buildWfScale();
+
+  const wrap = h('div', { class: 'wf-wrap' + (S.wfInsp ? '' : ' no-insp') });
+  wrap.style.setProperty('--wf-insp', S.wfInspW + 'px');
+  const main = h('section', { class: 'wf-main' });
+  const toolbar = h('div', { class: 'wf-toolbar' });
+  const summary = h('div', { class: 'wf-summary' });
+
+  // Minimap + brush
+  const minimap = h('div', { class: 'wf-minimap', title: 'Drag handles to zoom, drag window to pan, double-click to reset' });
+  const miniCanvas = h('canvas', {});
+  const shadeL = h('div', { class: 'wf-brush-shade', style: { left: 0, width: '0%' } });
+  const shadeR = h('div', { class: 'wf-brush-shade', style: { right: 0, width: '0%' } });
+  const brushWin = h('div', { class: 'wf-brush-win', style: { left: '0%', width: '100%' } },
+    h('div', { class: 'wf-brush-hdl l', 'data-hdl': 'l' }),
+    h('div', { class: 'wf-brush-hdl r', 'data-hdl': 'r' }));
+  minimap.append(miniCanvas, shadeL, shadeR, brushWin);
+
+  // Stage: split header + full-height draggable splitter + scrollable rows
+  const stage = h('div', { class: 'wf-stage' });
+  stage.style.setProperty('--wf-left', S.wfLeft + 'px');
+  const head = h('div', { class: 'wf-head' });
+  const headL = h('div', { class: 'wf-head-l' }, h('span', { text: 'Span hierarchy' }), h('span', { class: 'faint', id: 'wf-vis-cnt' }));
+  const headR = h('div', { class: 'wf-head-r', title: 'Drag to zoom into a time range' });
+  head.append(headL, headR);
+
+  const vsplit = h('div', { class: 'wf-vsplit', title: 'Drag to adjust left/right pane split (double-click to reset)' });
+  const body = h('div', { class: 'wf-body', tabindex: -1 });
+  const rows = h('div', { class: 'wf-rows' });
+  const crosshair = h('div', { class: 'wf-crosshair' });
+  const crosshairLbl = h('div', { class: 'wf-crosshair-lbl' });
+  body.append(rows);
+  stage.append(head, vsplit, body, crosshair, crosshairLbl);
+
+  const inspResizer = h('div', { class: 'resizer wf-insp-resizer', title: 'Drag to resize inspector (double-click to reset)' });
+  const insp = h('aside', { class: 'wf-insp' });
+
+  main.append(toolbar, summary, minimap, stage);
+  wrap.append(main, inspResizer, insp);
+  v.append(wrap);
+
+  // Floating tooltip (singleton)
+  let tip = document.querySelector('.wf-tip');
+  if (!tip) { tip = h('div', { class: 'wf-tip' }); document.body.append(tip); }
+
+  wf.el = { wrap, main, toolbar, summary, minimap, miniCanvas, shadeL, shadeR, brushWin, stage, headL, headR, vsplit, body, rows, crosshair, crosshairLbl, insp, tip };
+
+  // Attach left/right column split resizer
+  attachResizer(vsplit, {
+    get: () => S.wfLeft,
+    set: val => {
+      const maxW = Math.max(240, (stage.clientWidth || 900) - 180);
+      S.wfLeft = Math.round(Math.max(180, Math.min(maxW, val)));
+      stage.style.setProperty('--wf-left', S.wfLeft + 'px');
+    },
+    onEnd: () => store.set('wfLeftPx', S.wfLeft),
+    min: 180, max: 1400, def: 380,
+  });
+
+  // Attach inspector pane resizer
+  attachResizer(inspResizer, {
+    reverse: true,
+    get: () => S.wfInspW,
+    set: val => { S.wfInspW = Math.round(val); wrap.style.setProperty('--wf-insp', S.wfInspW + 'px'); },
+    onDrag: () => { drawWfMinimap(); updateWfBrush(); },
+    onEnd: val => store.set('wfInspW', Math.round(val)),
+    min: 240, max: 680, def: 380,
+  });
+
+  bindWfInteractions();
+  renderWfToolbar();
+  renderWfSummary();
+  renderWfRows();
+  renderWfInspector();
+  requestAnimationFrame(() => { drawWfMinimap(); updateWfBrush(); });
+}
+
+function bindWfInteractions() {
+  const { minimap, brushWin, headR, stage, body, crosshair, crosshairLbl, tip } = wf.el;
+
+  // Minimap brush interactions
+  let mode = null, startX = 0, initS = 0, initE = 1;
+  minimap.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const rect = minimap.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const hdl = e.target.closest('[data-hdl]')?.dataset.hdl;
+    if (hdl === 'l' || hdl === 'r') mode = hdl;
+    else if (e.target.closest('.wf-brush-win')) mode = 'pan';
+    else { mode = 'sweep'; wf.viewStart = frac; wf.viewEnd = Math.min(1, frac + 0.005); }
+    startX = e.clientX;
+    initS = wf.viewStart;
+    initE = wf.viewEnd;
+    minimap.setPointerCapture(e.pointerId);
+  });
+  minimap.addEventListener('pointermove', e => {
+    if (!mode) return;
+    const rect = minimap.getBoundingClientRect();
+    const dx = (e.clientX - startX) / Math.max(1, rect.width);
+    const minSpan = 0.001;
+    if (mode === 'pan') {
+      const span = initE - initS;
+      let ns = Math.max(0, Math.min(1 - span, initS + dx));
+      wf.viewStart = ns; wf.viewEnd = ns + span;
+    } else if (mode === 'l') {
+      wf.viewStart = Math.max(0, Math.min(initE - minSpan, initS + dx));
+    } else if (mode === 'r') {
+      wf.viewEnd = Math.min(1, Math.max(initS + minSpan, initE + dx));
+    } else if (mode === 'sweep') {
+      const cur = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      wf.viewStart = Math.min(initS, cur);
+      wf.viewEnd = Math.max(initS, cur, wf.viewStart + minSpan);
+    }
+    updateWfBrush();
+    renderWfAxis();
+    updateWfBars();
+    updateWfZoomLabel();
+  });
+  const endBrush = e => {
+    if (!mode) return;
+    mode = null;
+    try { minimap.releasePointerCapture(e.pointerId); } catch {}
+  };
+  minimap.addEventListener('pointerup', endBrush);
+  minimap.addEventListener('pointercancel', endBrush);
+  minimap.addEventListener('dblclick', resetWfZoom);
+
+  // Drag-to-zoom on time axis header
+  let dragSel = null, dragStartX = 0;
+  headR.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const rect = headR.getBoundingClientRect();
+    dragStartX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    dragSel = h('div', { class: 'wf-drag-sel', style: { left: dragStartX + 'px', width: '0px' } });
+    headR.append(dragSel);
+    headR.setPointerCapture(e.pointerId);
+  });
+  headR.addEventListener('pointermove', e => {
+    if (!dragSel) return;
+    const rect = headR.getBoundingClientRect();
+    const curX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    dragSel.style.left = Math.min(dragStartX, curX) + 'px';
+    dragSel.style.width = Math.abs(curX - dragStartX) + 'px';
+  });
+  const endHeadDrag = e => {
+    if (!dragSel) return;
+    const rect = headR.getBoundingClientRect();
+    const curX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    dragSel.remove();
+    dragSel = null;
+    try { headR.releasePointerCapture(e.pointerId); } catch {}
+    if (Math.abs(curX - dragStartX) > 8 && rect.width > 0) {
+      const f0 = Math.min(dragStartX, curX) / rect.width;
+      const f1 = Math.max(dragStartX, curX) / rect.width;
+      const span = wf.viewEnd - wf.viewStart;
+      wf.viewEnd = wf.viewStart + f1 * span;
+      wf.viewStart = wf.viewStart + f0 * span;
+      updateWfBrush(); renderWfAxis(); updateWfBars(); updateWfZoomLabel();
+    }
+  };
+  headR.addEventListener('pointerup', endHeadDrag);
+  headR.addEventListener('pointercancel', endHeadDrag);
+  headR.addEventListener('dblclick', resetWfZoom);
+
+  // Ctrl/Cmd + wheel zoom on stage
+  stage.addEventListener('wheel', e => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const rect = headR.getBoundingClientRect();
+    const anchor = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0.5;
+    zoomWf(e.deltaY > 0 ? 1.25 : 0.8, anchor);
+  }, { passive: false });
+
+  // Crosshair & floating tooltip on timeline hover
+  body.addEventListener('mousemove', e => {
+    const rCell = e.target.closest('.wf-r');
+    if (!rCell) {
+      crosshair.style.display = 'none';
+      crosshairLbl.style.display = 'none';
+      tip.style.display = 'none';
+      return;
+    }
+    const stageRect = stage.getBoundingClientRect();
+    const cellRect = rCell.getBoundingClientRect();
+    const xInCell = Math.max(0, Math.min(cellRect.width, e.clientX - cellRect.left));
+    const xInStage = e.clientX - stageRect.left;
+    const frac = cellRect.width > 0 ? xInCell / cellRect.width : 0;
+    const vPos = (wf.viewStart + frac * (wf.viewEnd - wf.viewStart)) * wf.scale.totalV;
+    const realT = wf.scale.fromV(vPos);
+    const offset = Math.max(0, realT - wf.scale.start);
+
+    crosshair.style.display = 'block';
+    crosshair.style.left = xInStage + 'px';
+    crosshairLbl.style.display = 'block';
+    crosshairLbl.style.left = xInStage + 'px';
+    crosshairLbl.textContent = '+' + fmtMs(offset);
+
+    const rowEl = rCell.closest('.wf-row');
+    const sp = rowEl && wf.byId.get(rowEl.dataset.id);
+    if (sp) {
+      const pct = wf.root.dur > 0 ? (sp.dur / wf.root.dur * 100).toFixed(1) : '0.0';
+      tip.innerHTML = '';
+      tip.append(
+        h('div', { class: 't-hd' },
+          h('span', { class: 'wf-dot k-' + (sp.error ? 'err' : sp.kind) }),
+          h('span', { text: sp.name }),
+          sp.error ? h('span', { class: 'wf-pill err', text: 'ERROR' }) : null),
+        sp.subtitle ? h('div', { class: 't-sub', text: firstLine(sp.subtitle, 120) }) : null,
+        h('div', { class: 't-kv' },
+          h('span', {}, 'Dur ', h('b', { text: fmtMs(sp.dur) })),
+          sp.children.length ? h('span', {}, 'Self ', h('b', { text: fmtMs(sp.selfMs) })) : null,
+          h('span', {}, 'Start ', h('b', { text: '+' + fmtMs(sp.start - wf.root.start) })),
+          h('span', {}, 'Share ', h('b', { text: pct + '%' })),
+          sp.tokens?.out ? h('span', {}, 'Out ', h('b', { text: fmtTok(sp.tokens.out) })) : null));
+      tip.style.display = 'block';
+      const tw = tip.offsetWidth || 260, th = tip.offsetHeight || 80;
+      const lx = e.clientX + 14 + tw > innerWidth ? e.clientX - tw - 14 : e.clientX + 14;
+      const ly = e.clientY + 14 + th > innerHeight ? e.clientY - th - 14 : e.clientY + 14;
+      tip.style.left = Math.max(8, lx) + 'px';
+      tip.style.top = Math.max(8, ly) + 'px';
+    }
+  });
+  body.addEventListener('mouseleave', () => {
+    crosshair.style.display = 'none';
+    crosshairLbl.style.display = 'none';
+    tip.style.display = 'none';
+  });
+}
+
+function zoomWf(factor, anchor = 0.5) {
+  const curSpan = wf.viewEnd - wf.viewStart;
+  const nextSpan = Math.max(0.0005, Math.min(1, curSpan * factor));
+  const pivot = wf.viewStart + anchor * curSpan;
+  let ns = pivot - anchor * nextSpan;
+  let ne = ns + nextSpan;
+  if (ns < 0) { ne -= ns; ns = 0; }
+  if (ne > 1) { ns -= (ne - 1); ne = 1; }
+  wf.viewStart = Math.max(0, ns);
+  wf.viewEnd = Math.min(1, ne);
+  updateWfBrush();
+  renderWfAxis();
+  updateWfBars();
+  updateWfZoomLabel();
+}
+function resetWfZoom() {
+  wf.viewStart = 0; wf.viewEnd = 1;
+  updateWfBrush(); renderWfAxis(); updateWfBars(); updateWfZoomLabel();
+}
+function zoomToSpan(sp) {
+  if (!sp || !wf.scale) return;
+  const v0 = wf.scale.toV(sp.start) / wf.scale.totalV;
+  const v1 = wf.scale.toV(Math.max(sp.end, sp.start + 1)) / wf.scale.totalV;
+  const span = Math.max(0.002, v1 - v0);
+  const pad = span * 0.1;
+  wf.viewStart = Math.max(0, v0 - pad);
+  wf.viewEnd = Math.min(1, v1 + pad);
+  updateWfBrush(); renderWfAxis(); updateWfBars(); updateWfZoomLabel();
+}
+function updateWfZoomLabel() {
+  if (!wf.el.zoomLbl) return;
+  const z = 1 / Math.max(0.0005, wf.viewEnd - wf.viewStart);
+  wf.el.zoomLbl.textContent = z < 1.05 ? '100%' : z.toFixed(z < 10 ? 1 : 0) + 'x';
+}
+
+function renderWfToolbar() {
+  const tb = wf.el.toolbar;
+  tb.innerHTML = '';
+  const errCount = wf.all.filter(sp => sp.error).length;
+  const filters = [
+    ['all', 'All', 'var(--accent)'],
+    ['model', 'Model', 'var(--think)'],
+    ['tool', 'Tools', 'var(--tool)'],
+    ['thinking', 'Thinking', 'var(--think)'],
+    ['agent', 'Subagents', 'var(--accent)'],
+    ['error', errCount ? `Errors (${errCount})` : 'Errors', 'var(--err)'],
+  ];
+  const fGrp = h('div', { class: 'grp' }, filters.map(([k, label, c]) =>
+    h('button', {
+      class: 'toggle' + (wf.kind === k ? ' on' : ''),
+      style: { '--c': c },
+      onclick: () => { wf.kind = k; renderWfToolbar(); renderWfRows(); drawWfMinimap(); },
+    }, h('span', { class: 'dot' }), label)));
+
+  const q = h('input', { type: 'search', placeholder: 'Filter spans  /', value: wf.q, 'aria-label': 'Filter spans' });
+  let timer;
+  q.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { wf.q = q.value.trim().toLowerCase(); renderWfRows(); drawWfMinimap(); }, 140);
+  });
+  q.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { q.value = ''; wf.q = ''; renderWfRows(); drawWfMinimap(); q.blur(); }
+  });
+  wf.el.search = q;
+
+  const treeGrp = h('div', { class: 'grp' },
+    h('button', { class: 'iconbtn', title: 'Expand all spans', text: 'Expand all', onclick: () => { wf.collapsed.clear(); renderWfRows(); } }),
+    h('button', { class: 'iconbtn', title: 'Collapse to turns', text: 'Turns only', onclick: () => {
+      wf.collapsed.clear();
+      for (const sp of wf.all) if (sp.children.length && sp.depth >= 1) wf.collapsed.add(sp.id);
+      renderWfRows();
+    } }));
+
+  const modeGrp = h('div', { class: 'grp' },
+    h('button', {
+      class: 'iconbtn' + (wf.criticalOnly ? ' on' : ''),
+      title: 'Highlight critical path (p)',
+      text: 'Critical path',
+      onclick: () => { wf.criticalOnly = !wf.criticalOnly; wf.el.rows.classList.toggle('wf-crit-mode', wf.criticalOnly); renderWfToolbar(); },
+    }),
+    h('button', {
+      class: 'iconbtn' + (wf.squeezeGaps ? ' on' : ''),
+      title: 'Compress idle gaps over 15s (g)',
+      text: 'Squeeze gaps',
+      onclick: () => { wf.squeezeGaps = !wf.squeezeGaps; wf.scale = buildWfScale(); renderWfToolbar(); renderWfAxis(); updateWfBars(); drawWfMinimap(); updateWfBrush(); },
+    }));
+
+  wf.el.zoomLbl = h('span', { class: 'wf-zoom-lbl', text: '100%' });
+  const zoomGrp = h('div', { class: 'grp' },
+    h('button', { class: 'iconbtn', title: 'Zoom out', text: '−', onclick: () => zoomWf(1.5) }),
+    wf.el.zoomLbl,
+    h('button', { class: 'iconbtn', title: 'Zoom in', text: '+', onclick: () => zoomWf(0.65) }),
+    h('button', { class: 'iconbtn', title: 'Reset zoom (0)', text: 'Reset', onclick: resetWfZoom }),
+    h('button', { class: 'iconbtn' + (S.wfInsp ? ' on' : ''), title: 'Span inspector (i)', text: 'Inspector', onclick: toggleWfInspector }));
+
+  tb.append(fGrp, h('span', { class: 'sep' }),
+    h('label', { class: 'search' }, h('span', { class: 'faint', text: '⌕' }), q),
+    treeGrp, h('span', { class: 'sep' }), modeGrp, h('span', { class: 'sep' }), zoomGrp);
+  updateWfZoomLabel();
+}
+
+function toggleWfInspector() {
+  S.wfInsp = !S.wfInsp;
+  store.set('wfInsp', S.wfInsp);
+  wf.el.wrap.classList.toggle('no-insp', !S.wfInsp);
+  wf.el.wrap.classList.toggle('insp-open', S.wfInsp);
+  renderWfToolbar();
+  requestAnimationFrame(() => { drawWfMinimap(); updateWfBrush(); });
+}
+
+function renderWfSummary() {
+  const s = wf.el.summary;
+  s.innerHTML = '';
+  const root = wf.root;
+  const modelMs = wf.all.filter(x => x.kind === 'model').reduce((acc, x) => acc + Math.max(0, (x.ownEnd ?? x.end) - (x.ownStart ?? x.start)), 0);
+  const toolMs = wf.all.filter(x => x.kind === 'tool').reduce((acc, x) => acc + x.dur, 0);
+  const activeSum = Math.max(1, modelMs + toolMs);
+  const llmPct = Math.round(modelMs / activeSum * 100);
+  const toolPct = 100 - llmPct;
+  const errCnt = wf.all.filter(x => x.error).length;
+
+  s.append(
+    h('span', {}, h('b', { text: wf.all.length }), ' spans'),
+    h('span', {}, 'Wall ', h('b', { text: fmtMs(root.dur) })),
+    totals.active && h('span', {}, 'Active ', h('b', { text: fmtMs(totals.active) })),
+    errCnt ? h('span', { class: 'err-fg' }, h('b', { text: errCnt }), ' failed') : h('span', { class: 'ok-fg', text: '0 errors' }),
+    h('span', {}, 'Out ', h('b', { text: fmtTok(totals.out) })),
+    D.cost_usd != null && h('span', {}, 'Cost ', h('b', { text: '$' + D.cost_usd.toFixed(2) })),
+    h('span', { class: 'wf-breakdown', title: `Model ${fmtMs(modelMs)} (${llmPct}%) · Tools ${fmtMs(toolMs)} (${toolPct}%)` },
+      h('span', { text: `LLM ${llmPct}%` }),
+      h('span', { class: 'wf-bk-bar' },
+        h('i', { style: { width: llmPct + '%', background: 'var(--think)' } }),
+        h('i', { style: { width: toolPct + '%', background: 'var(--tool)' } })),
+      h('span', { text: `Tools ${toolPct}%` })));
+}
+
+function spanMatchesFilter(sp) {
+  if (wf.kind === 'error' && !sp.error) return false;
+  if (wf.kind !== 'all' && wf.kind !== 'error' && sp.kind !== wf.kind) return false;
+  if (wf.q && !sp._search.includes(wf.q)) return false;
+  return true;
+}
+
+function computeVisibleSpans() {
+  const filtering = wf.kind !== 'all' || !!wf.q;
+  const keep = new Set();
+  const matched = new Set();
+  if (filtering) {
+    for (const sp of wf.all) {
+      if (spanMatchesFilter(sp)) {
+        matched.add(sp.id);
+        let cur = sp;
+        while (cur) { keep.add(cur.id); cur = cur.parentId ? wf.byId.get(cur.parentId) : null; }
+      }
+    }
+  }
+  const list = [];
+  function walk(sp) {
+    if (filtering && !keep.has(sp.id)) return;
+    list.push(sp);
+    if (!filtering && wf.collapsed.has(sp.id)) return;
+    for (const c of sp.children) walk(c);
+  }
+  if (wf.root) walk(wf.root);
+  wf.visible = list;
+  wf.matched = matched;
+  return list;
+}
+
+function renderWfAxis() {
+  const hr = wf.el.headR;
+  hr.innerHTML = '';
+  const sc = wf.scale;
+  if (!sc) return;
+  const v0 = wf.viewStart * sc.totalV;
+  const v1 = wf.viewEnd * sc.totalV;
+  const count = 6;
+  for (let i = 0; i < count; i++) {
+    const frac = i / count;
+    const vPos = v0 + frac * (v1 - v0);
+    const realT = sc.fromV(vPos);
+    const offset = Math.max(0, realT - sc.start);
+    hr.append(h('div', { class: 'wf-tick', style: { left: (frac * 100) + '%' }, text: i === 0 && wf.viewStart === 0 ? '0ms' : '+' + fmtMs(offset) }));
+  }
+}
+
+function barGeom(sp) {
+  const sc = wf.scale;
+  const vMin = wf.viewStart * sc.totalV;
+  const vSpan = Math.max(1, (wf.viewEnd - wf.viewStart) * sc.totalV);
+  const x0 = (sc.toV(sp.start) - vMin) / vSpan * 100;
+  const x1 = (sc.toV(Math.max(sp.end, sp.start)) - vMin) / vSpan * 100;
+  return { left: x0, width: Math.max(0, x1 - x0), outOfView: x1 < -2 || x0 > 102 };
+}
+
+function renderWfRows() {
+  const list = computeVisibleSpans();
+  renderWfAxis();
+  const cntEl = document.getElementById('wf-vis-cnt');
+  if (cntEl) cntEl.textContent = list.length === wf.all.length ? `${list.length} spans` : `${list.length}/${wf.all.length}`;
+
+  const container = wf.el.rows;
+  container.innerHTML = '';
+  container.classList.toggle('wf-crit-mode', wf.criticalOnly);
+
+  if (!list.length) {
+    container.append(h('div', { class: 'empty', text: 'No spans match this filter.' }));
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const sp of list) {
+    const hasKids = sp.children.length > 0;
+    const isCollapsed = wf.collapsed.has(sp.id);
+    const isSel = wf.sel && wf.sel.id === sp.id;
+    const isMatch = wf.q && wf.matched.has(sp.id);
+
+    const guides = h('div', { class: 'wf-indent' });
+    for (let d = 0; d < sp.depth; d++) guides.append(h('span', { class: 'wf-guide' }));
+
+    const chev = h('button', {
+      class: 'wf-chev' + (hasKids ? '' : ' leaf'),
+      text: isCollapsed ? '▸' : '▾',
+      title: isCollapsed ? 'Expand' : 'Collapse',
+      onclick: e => {
+        e.stopPropagation();
+        if (wf.collapsed.has(sp.id)) wf.collapsed.delete(sp.id);
+        else wf.collapsed.add(sp.id);
+        renderWfRows();
+      },
+    });
+
+    const left = h('div', { class: 'wf-l' },
+      guides,
+      chev,
+      h('span', { class: 'wf-dot k-' + (sp.error ? 'err' : sp.kind) }),
+      sp.kind === 'tool' ? h('span', { class: 'faint', text: ICON[sp.toolKind || 'other'] }) : null,
+      h('span', { class: 'wf-name', text: sp.name }),
+      sp.subtitle ? h('span', { class: 'wf-sub', text: sp.subtitle }) : null,
+      sp.error ? h('span', { class: 'wf-pill err', text: '✗' })
+        : sp.descendantErrors ? h('span', { class: 'wf-pill err', text: sp.descendantErrors + '✗' }) : null,
+      hasKids && isCollapsed ? h('span', { class: 'wf-pill', text: '+' + sp.descendantCount }) : null);
+
+    const right = h('div', { class: 'wf-r' });
+    populateWfRightCell(right, sp);
+
+    const row = h('div', {
+      class: `wf-row k-${sp.kind}` + (sp.error ? ' is-err' : '') + (sp.critical ? ' is-crit' : '') + (isSel ? ' sel' : '') + (isMatch ? ' match' : ''),
+      'data-id': sp.id,
+      onclick: () => selectWfSpan(sp),
+      ondblclick: () => { if (sp.step) jumpTo(sp.step.ref); },
+    }, left, right);
+    frag.append(row);
+  }
+  container.append(frag);
+}
+
+function populateWfRightCell(right, sp) {
+  right.innerHTML = '';
+  const sc = wf.scale;
+  const vMin = wf.viewStart * sc.totalV;
+  const vSpan = Math.max(1, (wf.viewEnd - wf.viewStart) * sc.totalV);
+
+  // Subtle vertical gridlines aligned with 6 axis ticks
+  for (let i = 1; i < 6; i++) {
+    right.append(h('div', { class: 'wf-gridline', style: { left: (i / 6 * 100) + '%' } }));
+  }
+  // Squeezed gap bands
+  for (const g of sc.gaps) {
+    const gx0 = (g.v0 - vMin) / vSpan * 100;
+    const gx1 = (g.v1 - vMin) / vSpan * 100;
+    if (gx1 < 0 || gx0 > 100) continue;
+    right.append(h('div', { class: 'wf-gap-band', style: { left: Math.max(0, gx0) + '%', width: Math.max(0.4, Math.min(100, gx1) - Math.max(0, gx0)) + '%' } }));
+  }
+
+  const geom = barGeom(sp);
+  if (geom.outOfView) return;
+
+  if (sp.kind === 'prompt' || sp.kind === 'system') {
+    right.append(h('div', { class: 'wf-marker k-' + sp.kind, style: { left: geom.left + '%' } }));
+    return;
+  }
+
+  const isContainer = sp.kind === 'session' || sp.kind === 'turn' || sp.kind === 'agent';
+  const cls = 'wf-bar k-' + (sp.error ? 'err' : sp.kind) + (isContainer ? ' k-container' : '') + (sp.kind === 'model' && sp.children.length ? ' has-kids' : '');
+  const bar = h('div', { class: cls, style: { left: geom.left + '%', width: geom.width + '%' } });
+
+  // For model steps with children, render solid inner LLM generation bar inside the outer envelope
+  if (sp.kind === 'model' && sp.children.length && sp.ownEnd != null && sp.ownStart != null) {
+    const o0 = sc.toV(sp.ownStart), o1 = sc.toV(sp.ownEnd);
+    const totalBarV = Math.max(1, sc.toV(sp.end) - sc.toV(sp.start));
+    const innerPct = Math.max(2, Math.min(100, (o1 - o0) / totalBarV * 100));
+    bar.append(h('div', { class: 'wf-bar-inner', style: { width: innerPct + '%' } }));
+  }
+
+  // Duration label placement: inside if wide enough, otherwise right or left
+  const durTxt = fmtMs(sp.dur);
+  if (durTxt && durTxt !== '–') {
+    const place = !isContainer && geom.width > 11 ? 'in' : (geom.left + geom.width > 86 ? 'left' : 'right');
+    bar.append(h('span', { class: 'wf-dur ' + place, text: durTxt }));
+  }
+  right.append(bar);
+}
+
+function updateWfBars() {
+  const rowEls = wf.el.rows.querySelectorAll('.wf-row');
+  for (const rowEl of rowEls) {
+    const sp = wf.byId.get(rowEl.dataset.id);
+    const right = rowEl.querySelector('.wf-r');
+    if (sp && right) populateWfRightCell(right, sp);
+  }
+}
+
+function drawWfMinimap() {
+  const canvas = wf.el.miniCanvas;
+  if (!canvas || !wf.scale) return;
+  const w = canvas.clientWidth || 600;
+  const ch = canvas.clientHeight || 42;
+  canvas.width = w * devicePixelRatio;
+  canvas.height = ch * devicePixelRatio;
+  const g = canvas.getContext('2d');
+  g.scale(devicePixelRatio, devicePixelRatio);
+  g.clearRect(0, 0, w, ch);
+  const css = getComputedStyle(document.documentElement);
+  const col = v => css.getPropertyValue(v).trim();
+  const sc = wf.scale;
+
+  // Draw squeezed gap bands
+  g.fillStyle = col('--sunk');
+  for (const gap of sc.gaps) {
+    const x0 = gap.v0 / sc.totalV * w;
+    const x1 = gap.v1 / sc.totalV * w;
+    g.fillRect(x0, 0, Math.max(1, x1 - x0), ch);
+  }
+
+  const spans = wf.all.filter(sp => sp.kind !== 'session' && sp.kind !== 'turn');
+  if (!spans.length) return;
+  const rowH = Math.max(1.5, Math.min(3.5, (ch - 6) / Math.min(spans.length, 32)));
+  spans.forEach((sp, idx) => {
+    const x0 = sc.toV(sp.start) / sc.totalV * w;
+    const x1 = sc.toV(Math.max(sp.end, sp.start)) / sc.totalV * w;
+    const y = 3 + ((idx % 32) / Math.min(spans.length, 32)) * (ch - 6);
+    const c = sp.error ? '--err' : sp.kind === 'model' || sp.kind === 'thinking' ? '--think'
+      : sp.kind === 'tool' ? '--tool' : sp.kind === 'agent' ? '--accent' : '--prompt';
+    g.fillStyle = col(c);
+    g.fillRect(x0, y, Math.max(1.5, x1 - x0), rowH);
+  });
+}
+
+function updateWfBrush() {
+  if (!wf.el.brushWin) return;
+  const l = wf.viewStart * 100;
+  const w = Math.max(0.2, (wf.viewEnd - wf.viewStart) * 100);
+  wf.el.brushWin.style.left = l + '%';
+  wf.el.brushWin.style.width = w + '%';
+  wf.el.shadeL.style.width = l + '%';
+  wf.el.shadeR.style.width = Math.max(0, 100 - l - w) + '%';
+}
+
+function selectWfSpan(sp, scroll) {
+  wf.sel = sp;
+  wf.el.rows.querySelectorAll('.wf-row.sel').forEach(e => e.classList.remove('sel'));
+  const el = wf.el.rows.querySelector(`.wf-row[data-id="${CSS.escape(sp.id)}"]`);
+  if (el) {
+    el.classList.add('sel');
+    if (scroll) el.scrollIntoView({ block: 'nearest' });
+  }
+  renderWfInspector();
+}
+
+function moveWfSel(dir) {
+  const list = wf.visible || [];
+  if (!list.length) return;
+  let k = wf.sel ? list.indexOf(wf.sel) : -1;
+  k = k < 0 ? (dir > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, k + dir));
+  selectWfSpan(list[k], true);
+}
+
+function renderWfInspector() {
+  const p = wf.el.insp;
+  if (!p) return;
+  p.innerHTML = '';
+  const sp = wf.sel;
+  if (!sp) {
+    p.append(h('div', { class: 'big', text: 'Span Inspector' }),
+      h('p', { class: 'muted', text: 'Click any span in the waterfall to inspect its timing, tokens, inputs, and outputs.' }));
+    return;
+  }
+
+  const a = byId.get(sp.agentId) || mainAgent;
+  const pct = wf.root.dur > 0 ? (sp.dur / wf.root.dur * 100).toFixed(1) : '0.0';
+  const selfPct = sp.dur > 0 ? Math.round(sp.selfMs / sp.dur * 100) : 100;
+
+  p.append(
+    h('div', { class: 'wf-insp-head' },
+      h('span', { class: 'chip ' + (sp.error ? 'err' : 'client'), text: sp.kind }),
+      h('div', { class: 'wf-insp-title', text: sp.name })),
+    sp.subtitle ? h('div', { class: 'muted mono', style: { fontSize: '12px', wordBreak: 'break-word', marginBottom: '6px' }, text: sp.subtitle }) : null,
+    h('div', { class: 'btnrow', style: { marginBottom: '8px' } },
+      sp.step ? h('button', { class: 'iconbtn on', text: 'Open in Trajectory →', onclick: () => jumpTo(sp.step.ref) }) : null,
+      h('button', { class: 'iconbtn', text: 'Zoom to span', onclick: () => zoomToSpan(sp) }),
+      sp.step ? h('button', { class: 'iconbtn', text: 'Copy MD', onclick: () => copy(stepMarkdown(sp.step), 'Step copied') }) : null));
+
+  // Timing KPI grid
+  p.append(h('div', { class: 'wf-stat-grid' },
+    h('div', { class: 'wf-stat' }, h('div', { class: 'sv', text: fmtMs(sp.dur) }), h('div', { class: 'sl', text: 'Duration' })),
+    h('div', { class: 'wf-stat' }, h('div', { class: 'sv', text: fmtMs(sp.selfMs) }), h('div', { class: 'sl', text: `Self time (${selfPct}%)` })),
+    h('div', { class: 'wf-stat' }, h('div', { class: 'sv', text: '+' + fmtMs(sp.start - wf.root.start) }), h('div', { class: 'sl', text: 'Start offset' })),
+    h('div', { class: 'wf-stat' }, h('div', { class: 'sv', text: pct + '%' }), h('div', { class: 'sl', text: 'Of total trace' }))));
+
+  if (sp.children.length && sp.dur > 0) {
+    p.append(h('div', { class: 'wf-tbar', title: `Self ${fmtMs(sp.selfMs)} · Children ${fmtMs(sp.dur - sp.selfMs)}` },
+      h('i', { style: { width: selfPct + '%', background: 'var(--accent)' } }),
+      h('i', { style: { width: (100 - selfPct) + '%', background: 'var(--tool)' } })));
+  }
+
+  const facts = [
+    ['Agent', a === mainAgent ? 'Main agent' : a.title],
+    ['Status', sp.error ? 'Failed' : sp.descendantErrors ? `${sp.descendantErrors} child error(s)` : 'OK'],
+    ['Started', sp.start ? fmtTime(sp.start) : null],
+    ['Model', sp.step?.model || sp.agentObj?.model],
+    ['Stop reason', sp.step?.stop],
+    ['Child spans', sp.descendantCount || null],
+    ['Critical path', sp.critical ? 'Yes' : 'No'],
+  ].filter(([, val]) => val != null && val !== '');
+  p.append(h('dl', { class: 'kv' }, facts.map(([k, val]) => [h('dt', { text: k }), h('dd', { text: String(val) })])));
+
+  // Token usage
+  if (sp.tokens) {
+    const t = sp.tokens;
+    const totalCtx = Math.max(1, (t.cacheRead || 0) + (t.cacheWrite || 0) + (t.input || 0));
+    p.append(h('h3', { text: 'Tokens' }),
+      h('div', { class: 'usage-bar', title: 'cache read · cache write · new input' },
+        h('i', { style: { width: ((t.cacheRead || 0) / totalCtx * 100) + '%', background: 'var(--accent)' } }),
+        h('i', { style: { width: ((t.cacheWrite || 0) / totalCtx * 100) + '%', background: 'var(--think)' } }),
+        h('i', { style: { width: ((t.input || 0) / totalCtx * 100) + '%', background: 'var(--tool)' } })),
+      h('dl', { class: 'kv' }, [
+        ['Peak context', t.peakCtx], ['Output', t.out], ['Cache read', t.cacheRead], ['Cache write', t.cacheWrite], ['New input', t.input], ['Thinking', t.thinking],
+      ].filter(([, v]) => v).map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v.toLocaleString() })])));
+  }
+
+  // Span-specific payload details
+  if (sp.kind === 'tool' && sp.call) {
+    p.append(h('h3', { text: 'Tool call' }));
+    const tb = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
+    fillTool(tb, sp.call, sp.toolKind || toolKind(sp.call.name), sp.step);
+    p.append(tb);
+  } else if (sp.kind === 'thinking' && sp.part) {
+    p.append(h('h3', { text: 'Thinking' }), sp.part.hidden
+      ? h('div', { class: 'hiddenthink', text: 'Thinking hidden by the client.' })
+      : mdEl(sp.part.text));
+  } else if (sp.kind === 'prompt' && sp.step) {
+    p.append(h('h3', { text: 'Prompt' }), mdEl(sp.step.parts[0]?.text || ''));
+  } else if (sp.kind === 'model' && sp.step) {
+    const replies = sp.step.parts.filter(x => x.type === 'text');
+    if (replies.length) p.append(h('h3', { text: 'Reply' }), clipMd(replies.map(x => x.text).join('\n\n')));
+    const calls = sp.children.filter(c => c.kind === 'tool');
+    if (calls.length) {
+      p.append(h('h3', { text: `Tool calls (${calls.length})` }),
+        h('ul', { class: 'calls-mini' }, calls.map(c => h('li', { onclick: () => selectWfSpan(c, true) },
+          h('span', { class: c.error ? 'err-fg' : 'ok-fg', text: c.error ? '✗' : '✓' }),
+          h('b', { text: c.name }),
+          h('span', { class: 'ellipsis muted', text: c.subtitle }),
+          h('span', { class: 'faint nowrap', text: fmtMs(c.dur) })))));
+    }
+  } else if (sp.children.length) {
+    // Breakdown of child tool calls inside turn/agent/session
+    const byTool = new Map();
+    const walkTools = x => {
+      if (x.kind === 'tool') {
+        const r = byTool.get(x.name) || { name: x.name, n: 0, err: 0, ms: 0 };
+        r.n++; if (x.error) r.err++; r.ms += x.dur;
+        byTool.set(x.name, r);
+      }
+      x.children.forEach(walkTools);
+    };
+    walkTools(sp);
+    const tRows = [...byTool.values()].sort((a, b) => b.ms - a.ms).slice(0, 12);
+    if (tRows.length) {
+      p.append(h('h3', { text: 'Top tools in subtree' }),
+        h('table', { class: 'grid' },
+          h('thead', {}, h('tr', {}, h('th', { text: 'Tool' }), h('th', { class: 'num', text: 'Calls' }), h('th', { class: 'num', text: 'Time' }))),
+          h('tbody', {}, tRows.map(r => h('tr', {},
+            h('td', {}, r.name, r.err ? h('span', { class: 'err-fg', text: ` (${r.err}✗)` }) : null),
+            h('td', { class: 'num', text: r.n }),
+            h('td', { class: 'num', text: fmtMs(r.ms) }))))));
+    }
+  }
+
+  // Raw JSON attributes
+  if (sp.call || sp.step) {
+    p.append(h('h3', { text: 'Raw data' }));
+    const tree = h('div', { class: 'tree' });
+    tree.append(node(null, sp.call ? sp.call : cleanStep(sp.step), false));
+    p.append(tree);
+  }
+}
+
 // ---------- Help and keys ----------
 const KEYS = [
-  ['1 / 2', 'Overview / Trajectory'], ['j / k', 'Next / previous step'], ['[ / ]', 'Previous / next turn'],
-  ['e / E', 'Next / previous failed call'], ['/', 'Search'], ['t', 'Expand all thinking'], ['r', 'Show or hide results'],
-  ['x', 'Fold or unfold tool calls'], ['i', 'Inspector'], ['c', 'Copy step as Markdown'], ['u', 'Go to parent agent'], ['?', 'This help'],
+  ['1 / 2 / 3', 'Overview / Trajectory / Waterfall'], ['j / k', 'Next / previous step or span'], ['h / l', 'Collapse / expand span (Waterfall)'],
+  ['[ / ]', 'Previous / next turn'], ['e / E', 'Next / previous failed call'], ['/', 'Search'], ['t', 'Expand all thinking'], ['r', 'Show or hide results'],
+  ['x', 'Fold or unfold tool calls'], ['z / 0', 'Zoom to span / reset zoom (Waterfall)'], ['p / g', 'Critical path / squeeze gaps (Waterfall)'],
+  ['i', 'Inspector'], ['c', 'Copy step as Markdown'], ['u', 'Go to parent agent'], ['?', 'This help'],
 ];
 function keysList() { return h('div', { class: 'keys' }, KEYS.map(([k, v]) => [h('span', {}, h('kbd', { text: k })), h('span', { class: 'muted', text: v })])); }
 function showHelp() {
@@ -1277,24 +2494,82 @@ document.addEventListener('keydown', e => {
   if (e.target instanceof Element && e.target.matches('input, textarea, select')) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const ov = document.querySelector('.overlay');
-  if (e.key === 'Escape') { if (ov) ov.remove(); else if (tj.root?.classList.contains('insp-open')) toggleInspector(); return; }
+  if (e.key === 'Escape') {
+    if (ov) ov.remove();
+    else if (S.tab === 'trajectory' && tj.root?.classList.contains('insp-open')) toggleInspector();
+    else if (S.tab === 'waterfall' && wf.el.wrap?.classList.contains('insp-open')) toggleWfInspector();
+    return;
+  }
   if (ov) { ov.remove(); return; }
   const inTj = () => { if (S.tab !== 'trajectory') setTab('trajectory'); };
   switch (e.key) {
     case '1': setTab('overview'); break;
     case '2': setTab('trajectory'); break;
-    case 'j': case 'ArrowDown': if (S.tab === 'trajectory') { moveSel(1); e.preventDefault(); } break;
-    case 'k': case 'ArrowUp': if (S.tab === 'trajectory') { moveSel(-1); e.preventDefault(); } break;
+    case '3': setTab('waterfall'); break;
+    case 'j': case 'ArrowDown':
+      if (S.tab === 'trajectory') { moveSel(1); e.preventDefault(); }
+      else if (S.tab === 'waterfall') { moveWfSel(1); e.preventDefault(); }
+      break;
+    case 'k': case 'ArrowUp':
+      if (S.tab === 'trajectory') { moveSel(-1); e.preventDefault(); }
+      else if (S.tab === 'waterfall') { moveWfSel(-1); e.preventDefault(); }
+      break;
+    case 'h': case 'ArrowLeft':
+      if (S.tab === 'waterfall' && wf.sel) {
+        if (wf.sel.children.length && !wf.collapsed.has(wf.sel.id)) { wf.collapsed.add(wf.sel.id); renderWfRows(); }
+        else if (wf.sel.parentId) { const par = wf.byId.get(wf.sel.parentId); if (par) selectWfSpan(par, true); }
+        e.preventDefault();
+      }
+      break;
+    case 'l': case 'ArrowRight':
+      if (S.tab === 'waterfall' && wf.sel) {
+        if (wf.sel.children.length && wf.collapsed.has(wf.sel.id)) { wf.collapsed.delete(wf.sel.id); renderWfRows(); }
+        else if (wf.sel.children.length) selectWfSpan(wf.sel.children[0], true);
+        e.preventDefault();
+      }
+      break;
+    case 'Enter':
+      if (S.tab === 'waterfall' && wf.sel?.step) { jumpTo(wf.sel.step.ref); e.preventDefault(); }
+      break;
+    case 'z':
+      if (S.tab === 'waterfall' && wf.sel) zoomToSpan(wf.sel);
+      break;
+    case '0':
+      if (S.tab === 'waterfall') resetWfZoom();
+      break;
+    case 'p':
+      if (S.tab === 'waterfall') { wf.criticalOnly = !wf.criticalOnly; wf.el.rows.classList.toggle('wf-crit-mode', wf.criticalOnly); renderWfToolbar(); }
+      break;
+    case 'g':
+      if (S.tab === 'waterfall') { wf.squeezeGaps = !wf.squeezeGaps; wf.scale = buildWfScale(); renderWfToolbar(); renderWfAxis(); updateWfBars(); drawWfMinimap(); updateWfBrush(); }
+      break;
     case ']': inTj(); nextWhere(s => s.kind === 'prompt', 1); break;
     case '[': inTj(); nextWhere(s => s.kind === 'prompt', -1); break;
-    case 'e': inTj(); nextWhere(stepHasError, 1); break;
-    case 'E': inTj(); nextWhere(stepHasError, -1); break;
-    case '/': inTj(); tj.search?.focus(); e.preventDefault(); break;
+    case 'e':
+      if (S.tab === 'waterfall') {
+        const list = wf.visible || [];
+        const from = wf.sel ? list.indexOf(wf.sel) : -1;
+        const found = list.slice(from + 1).find(sp => sp.error);
+        if (found) selectWfSpan(found, true); else toast('No more errors below');
+      } else { inTj(); nextWhere(stepHasError, 1); }
+      break;
+    case 'E':
+      if (S.tab === 'waterfall') {
+        const list = wf.visible || [];
+        const from = wf.sel ? list.indexOf(wf.sel) : list.length;
+        const found = [...list.slice(0, Math.max(0, from))].reverse().find(sp => sp.error);
+        if (found) selectWfSpan(found, true); else toast('No more errors above');
+      } else { inTj(); nextWhere(stepHasError, -1); }
+      break;
+    case '/':
+      if (S.tab === 'waterfall') { wf.el.search?.focus(); e.preventDefault(); }
+      else { inTj(); tj.search?.focus(); e.preventDefault(); }
+      break;
     case 't': S.thinkOpen = !S.thinkOpen; store.set('thinkOpen', S.thinkOpen); refreshAll(); break;
     case 'r': S.show.result = !S.show.result; saveFilters(); refreshAll(); break;
     case 'x': S.collapsed = !S.collapsed; tj.stream.querySelectorAll('details.tool').forEach(d => { d.open = !S.collapsed; }); break;
-    case 'i': toggleInspector(); break;
-    case 'c': if (S.sel) copy(stepMarkdown(S.sel), 'Step copied'); break;
+    case 'i': if (S.tab === 'waterfall') toggleWfInspector(); else toggleInspector(); break;
+    case 'c': if (S.tab === 'waterfall' && wf.sel?.step) copy(stepMarkdown(wf.sel.step), 'Step copied'); else if (S.sel) copy(stepMarkdown(S.sel), 'Step copied'); break;
     case 'u': { const a = byId.get(S.agent); if (a?.parent) { const sp = findSpawn(a); if (sp) jumpTo(sp.ref); else selectAgent(a.parent); } break; }
     case '?': showHelp(); break;
     default: return;
