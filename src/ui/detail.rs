@@ -13,8 +13,20 @@ use crate::ui::{bar, context_color, label_value, status_color, ACCENT, LABEL};
 
 pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
     let pane_focused = !matches!(app.focus, Focus::Sessions | Focus::SessionFilter);
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_style(Style::new().fg(crate::ui::border_color(pane_focused)));
+    if pane_focused {
+        if let Some(session) = app.selected_session() {
+            block = block.title(Span::styled(
+                format!(
+                    " [{}] {} ",
+                    session.client.short_label(),
+                    session.display_name()
+                ),
+                Style::new().fg(ACCENT).bold(),
+            ));
+        }
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
 

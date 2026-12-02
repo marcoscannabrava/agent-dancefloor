@@ -89,9 +89,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
         activity::draw_preview(frame, app, dock);
     }
 
-    let [list_area, pane_area] = split_body(app, body);
-    list::draw(frame, app, list_area);
-    detail::draw(frame, app, pane_area);
+    if !matches!(app.focus, Focus::Sessions | Focus::SessionFilter)
+        && app.selected_session().is_some()
+    {
+        detail::draw(frame, app, body);
+    } else {
+        let [list_area, pane_area] = split_body(app, body);
+        list::draw(frame, app, list_area);
+        detail::draw(frame, app, pane_area);
+    }
 
     draw_footer(frame, app, footer);
 

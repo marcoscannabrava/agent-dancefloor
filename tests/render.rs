@@ -774,6 +774,28 @@ fn every_tab_fits_at_sixty_columns() {
 }
 
 #[test]
+fn selecting_a_session_hides_the_sessions_pane() {
+    let mut app = app_with(vec![populated_session()]);
+    let browsing = render(&app, 120, 30);
+    assert!(browsing.contains("Sessions"), "Sessions pane should show while browsing:\n{browsing}");
+
+    app.focus_pane();
+    let selected = render(&app, 120, 30);
+    assert!(
+        !selected.contains("┌ Sessions"),
+        "Sessions pane should hide when a session is selected:\n{selected}"
+    );
+    assert!(
+        selected.contains("[CL] Add the subagents pane"),
+        "selected session title should show in pane border:\n{selected}"
+    );
+
+    app.focus_sessions();
+    let returned = render(&app, 120, 30);
+    assert!(returned.contains("┌ Sessions"), "Sessions pane should return on esc:\n{returned}");
+}
+
+#[test]
 fn a_narrow_screen_stacks_the_list_above_the_pane() {
     let app = app_with(vec![populated_session()]);
     let screen = render(&app, 70, 30);
