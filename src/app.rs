@@ -7,9 +7,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::digest::Step;
 use crate::history::{self, ClosedSession};
-use crate::model::{ClientKind, Limits, Session, SessionKey, Subagent, Trace, TraceKind};
+use crate::model::{ClientKind, Limits, Session, SessionKey, Status, Subagent, Trace, TraceKind};
 use crate::filter::Filter;
-use crate::{clipboard, digest, explorer, process, providers, settings, subagents, summary, transcript};
+use crate::{
+    clipboard, digest, explorer, launcher, process, providers, settings, subagents, summary,
+    transcript,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -156,6 +159,8 @@ pub struct App {
     pub pending_open: Option<PathBuf>,
     /// A page to open in the browser.
     pub pending_browser: Option<PathBuf>,
+    /// A session to resume in its agent CLI or focus in its window.
+    pub pending_session_action: Option<launcher::SessionAction>,
     /// The AI summary that is running.
     pub summary_job: Option<SummaryJob>,
     /// Footer message; the next key clears it.
@@ -198,6 +203,7 @@ impl App {
             copy_notice: None,
             pending_open: None,
             pending_browser: None,
+            pending_session_action: None,
             summary_job: None,
             notice: None,
             limits,
@@ -884,6 +890,28 @@ impl App {
             Some(error) => format!("copy failed: {error}"),
             None => format!("copied {} characters", text.chars().count()),
         });
+    }
+
+    /// Resume a closed session in its agent CLI, or focus the window of a live one.
+    pub fn open_or_focus_session(&mut self) {
+        let Some(session) = self.selected_session() else {
+            self.notice = Some("no session selected".to_string());
+            return;
+        };
+        if session.status == Status::Closed || session.pid == 0 {
+            self.pending_session_action = Some(launcher::SessionAction::Resume {
+                client: session.client,
+                session_id: session.session_id.clone(),
+                cwd: session.cwd.clone(),
+                transcript: session.detail.transcript.clone(),
+            });
+        } else {
+            self.pending_session_action = Some(launcher::SessionAction::Focus {
+                pid: session.pid,
+                title: session.display_name(),
+                dir: session.dir_label(),
+            });
+        }
     }
 
     /// Queue the raw log for the editor.

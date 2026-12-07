@@ -222,6 +222,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Focus::Sessions if app.history_mode => &[
             ("j/k", "move"),
             ("enter", "focus pane"),
+            ("a", "resume"),
             ("/", "filter"),
             ("o", "log"),
             ("O", "explorer"),
@@ -232,6 +233,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Focus::Sessions => &[
             ("j/k", "move"),
             ("enter", "focus pane"),
+            ("a", "focus"),
             ("/", "old sessions"),
             ("o", "log"),
             ("O", "explorer"),
@@ -244,6 +246,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Focus::Pane if app.tab == crate::app::Tab::Activity => &[
             ("↑/↓", "scroll"),
             ("enter", "open"),
+            ("a", if app.history_mode { "resume" } else { "focus" }),
             ("space", "fold"),
             ("t", "thinking"),
             ("/", "filter"),
@@ -255,6 +258,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Focus::Pane => &[
             ("↑/↓", "scroll"),
             ("enter", "open"),
+            ("a", if app.history_mode { "resume" } else { "focus" }),
             ("/", "old sessions"),
             ("esc", "sessions"),
             ("tab", "pane"),
@@ -345,6 +349,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         label_value("y", "copy an open trace"),
         label_value("↑ / ↓", "previous or next open trace"),
         label_value("g / G", "top or end of an agent thread"),
+        label_value("a", "open agent (closed) or focus window (live)"),
         label_value("o", "open the raw log in $EDITOR"),
         label_value("O", "open the trajectory explorer in a browser"),
         label_value("S", "write an AI summary, then open the explorer"),

@@ -85,6 +85,7 @@ Press `s` to change the sort order:
 | `tab` `l` `→`           | Next pane                                                  |
 | `shift+tab` `h` `←`     | Previous pane                                              |
 | `1` to `5`              | Go to Detail, Agents, Prompt, Usage, or Activity           |
+| `a`                     | Open the agent in a closed session, or focus a live session's window |
 | `o`                     | Open the raw session log in your editor                    |
 | `shift+O`               | Open the trajectory explorer in your browser               |
 | `S`                     | Write an AI summary, then open the explorer                |

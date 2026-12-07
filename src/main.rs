@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use dancefloor::{app, config, discovery, editor, model, ui};
+use dancefloor::{app, config, discovery, editor, launcher, model, ui};
 
 use anyhow::{bail, Context, Result};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -80,6 +80,27 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
             app.notice = editor::open(&path);
             *terminal = ratatui::init();
             terminal.clear().context("clear")?;
+        }
+
+        if let Some(action) = app.pending_session_action.take() {
+            match action {
+                launcher::SessionAction::Resume {
+                    client,
+                    session_id,
+                    cwd,
+                    transcript,
+                } => {
+                    // Hand the terminal to the agent CLI.
+                    ratatui::restore();
+                    app.notice = launcher::resume(client, &session_id, &cwd, transcript.as_deref());
+                    *terminal = ratatui::init();
+                    terminal.clear().context("clear")?;
+                    app.refresh();
+                }
+                launcher::SessionAction::Focus { pid, title, dir } => {
+                    app.notice = launcher::focus_window(pid, &title, &dir);
+                }
+            }
         }
 
         if app.last_refresh.elapsed() >= app.interval {
@@ -163,7 +184,8 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
             KeyCode::PageUp | KeyCode::Char('b') => app.page_thread(-1),
             KeyCode::Char('g') | KeyCode::Home => app.thread_home(),
             KeyCode::Char('G') | KeyCode::End => app.thread_end(),
-            KeyCode::Char('o') => app.open_raw_log(),
+            KeyCode::Char('a') => app.open_or_focus_session(),
+        KeyCode::Char('o') => app.open_raw_log(),
             KeyCode::Char('O') => app.open_explorer(),
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.close_thread(),
             _ => {}
@@ -200,6 +222,7 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('1') => app.tab = Tab::Detail,
         KeyCode::Char('2') => app.tab = Tab::Activity,
         KeyCode::Char('3') => app.tab = Tab::Agents,
+        KeyCode::Char('a') => app.open_or_focus_session(),
         KeyCode::Char('o') => app.open_raw_log(),
         KeyCode::Char('O') => app.open_explorer(),
         KeyCode::Char('S') => app.start_summary(),
@@ -411,6 +434,7 @@ KEYS:
     /          filter old sessions (or Activity when focused on Activity)
     y          copy an open tool call
     g G        top or end of an open agent thread
+    a          open agent (closed session) or focus window (live session)
     o          open the raw log in $EDITOR
     O          open the trajectory explorer in your browser
     S          write an AI summary with claude -p, then open it

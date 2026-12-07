@@ -10,6 +10,7 @@ pub mod editor;
 pub mod explorer;
 pub mod filter;
 pub mod history;
+pub mod launcher;
 pub mod model;
 pub mod process;
 pub mod providers;

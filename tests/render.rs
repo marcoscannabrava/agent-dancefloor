@@ -985,3 +985,38 @@ fn closed_session_previews_and_opens_explorer() {
 
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn open_or_focus_queues_focus_for_live_and_resume_for_closed() {
+    use dancefloor::launcher::SessionAction;
+
+    let live_session = populated_session();
+    let mut app = app_with(vec![live_session]);
+
+    app.open_or_focus_session();
+    assert_eq!(
+        app.pending_session_action.take(),
+        Some(SessionAction::Focus {
+            pid: 4242,
+            title: "Add the subagents pane".into(),
+            dir: "dancefloor".into(),
+        })
+    );
+
+    let mut closed_session = populated_session();
+    closed_session.status = Status::Closed;
+    closed_session.pid = 0;
+    closed_session.session_id = "old-123".into();
+    let mut app = app_with(vec![closed_session]);
+
+    app.open_or_focus_session();
+    assert_eq!(
+        app.pending_session_action.take(),
+        Some(SessionAction::Resume {
+            client: ClientKind::Claude,
+            session_id: "old-123".into(),
+            cwd: PathBuf::from("/Users/someone/code/dancefloor"),
+            transcript: Some(PathBuf::from("/tmp/transcript.jsonl")),
+        })
+    );
+}
